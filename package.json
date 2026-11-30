@@ -1,0 +1,14 @@
+{
+  "name": "stridecraft",
+  "version": "1.0.0",
+  "private": true,
+  "description": "STRIDECRAFT - a 100% offline 3D voxel walking-fortress adventure.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/serve.mjs"
+  },
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

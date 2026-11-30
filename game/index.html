@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>STRIDECRAFT</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div id="app">
+  <div id="stage"></div>
+
+  <!-- ---------------------------------------------------------- TITLE -- -->
+  <section id="title" class="screen">
+    <div class="logo" aria-label="STRIDECRAFT">
+      <div class="logo-row"><span class="word gold">STRIDE</span></div>
+      <div class="logo-row"><span class="word silver">CR<span class="a-wrap">A<i class="pixel-accent"></i></span>FT</span></div>
+    </div>
+
+    <div class="tagline-pill">Build your fortress block by block. Wake its legs and walk the world.</div>
+
+    <div class="title-actions">
+      <button id="btn-start" class="btn btn-cyan" type="button">START EXPEDITION</button>
+      <button id="btn-sandbox" class="btn btn-gold" type="button">SANDBOX MODE</button>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------------------ HUD -- -->
+  <section id="hud" class="hidden">
+    <div class="hud-card hud-left">
+      <div class="hud-title">CITADEL <span id="hud-mode-name">BUILD VIEW</span></div>
+      <div class="hud-row"><span class="hud-key">RELICS</span><span class="hud-val gold" id="hud-relics">0 / 5</span></div>
+      <div class="hud-row"><span class="hud-key">MATERIALS</span><span class="hud-val" id="hud-resources">40</span></div>
+      <div class="hud-row"><span class="hud-key">BLOCKS BUILT</span><span class="hud-val cyan" id="hud-blocks">0</span></div>
+      <div class="hud-row"><span class="hud-key">BLOCK TYPE</span><span class="hud-val" id="hud-blocktype">STONE [1-9]</span></div>
+      <div class="hud-hint" id="hud-hint">[H] CONTROLS</div>
+    </div>
+    <div class="hud-card hud-right">
+      <div class="hud-key">REGION</div>
+      <div class="hud-biome" id="hud-biome">Emerald Valley</div>
+      <div class="hud-lock" id="hud-lock">CLICK THE WORLD TO CAPTURE THE MOUSE</div>
+    </div>
+    <div class="crosshair hidden" id="crosshair"><span></span></div>
+    <div id="hud-controls" class="hud-controls hidden">
+      <div class="hud-controls-title">CONTROLS</div>
+      <div class="hud-controls-grid">
+        <div class="hud-controls-group">
+          <div class="hud-controls-group-title">MOVEMENT</div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">WASD</span><span class="hud-ctrl-desc">Move</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">SPACE</span><span class="hud-ctrl-desc">Jump / 2x in air: Fly</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">SHIFT</span><span class="hud-ctrl-desc">Sprint</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">V</span><span class="hud-ctrl-desc">Toggle fly</span></div>
+        </div>
+        <div class="hud-controls-group">
+          <div class="hud-controls-group-title">ACTION</div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">LMB</span><span class="hud-ctrl-desc">Mine / chop (tools 1-3)</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">RMB</span><span class="hud-ctrl-desc">Place block (blocks 4-9)</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">1-9</span><span class="hud-ctrl-desc">Select hotbar slot</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">SCROLL</span><span class="hud-ctrl-desc">Cycle hotbar</span></div>
+        </div>
+        <div class="hud-controls-group">
+          <div class="hud-controls-group-title">FORTRESS</div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">F</span><span class="hud-ctrl-desc">Toggle pilot / build view</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">R</span><span class="hud-ctrl-desc">Anchor / stride</span></div>
+          <div class="hud-controls-row"><span class="hud-ctrl-key">H</span><span class="hud-ctrl-desc">Toggle this panel</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- -------------------------------------------------------- VICTORY -- -->
+  <section id="victory" class="hidden" aria-modal="true" role="dialog">
+    <div class="victory-card">
+      <i class="bracket tl"></i>
+      <i class="bracket tr"></i>
+      <i class="bracket bl"></i>
+      <i class="bracket br"></i>
+
+      <h2 class="victory-title">SUNSPIRE CONQUERED</h2>
+      <p class="victory-sub">A colossal citadel of stone and timber crossed all five biomes.</p>
+
+      <div class="score-rows">
+        <div class="score-row">
+          <span class="score-label">Waystone Relics <em id="v-relic-count">(5/5)</em></span>
+          <span class="leader"></span>
+          <span class="score-val gold" id="v-relics">+5,000</span>
+        </div>
+        <div class="score-row">
+          <span class="score-label">Fortress Architecture</span>
+          <span class="leader"></span>
+          <span class="score-val cyan" id="v-arch">+0</span>
+        </div>
+        <div class="score-row">
+          <span class="score-label">Resources Harvested</span>
+          <span class="leader"></span>
+          <span class="score-val cyan" id="v-res">+0</span>
+        </div>
+        <div class="score-row">
+          <span class="score-label">Expedition Time Bonus</span>
+          <span class="leader"></span>
+          <span class="score-val cyan" id="v-time">+0</span>
+        </div>
+      </div>
+
+      <div class="total-bar">
+        <div class="total-left">
+          <span class="total-label">TOTAL SCORE</span>
+          <span class="total-value" id="v-total">0</span>
+        </div>
+        <div class="rank-wrap">
+          <div class="rank-diamond">
+            <div class="rank-inner">
+              <span class="rank-word">RANK</span>
+              <span class="rank-letter" id="v-rank">S</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="victory-actions">
+        <button id="btn-keep" class="btn btn-cyan" type="button">KEEP BUILDING</button>
+        <button id="btn-again" class="btn btn-gold" type="button">PLAY AGAIN</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="hotbar" class="hidden" aria-label="Hotbar">
+    <div class="hotbar-slots" id="hotbar-slots"></div>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <div id="controls-strip" class="controls-strip-title">
+    <span class="key">WASD</span> Move <span class="sep">·</span>
+    <span class="key">Space</span> Jump <span class="sep">·</span>
+    <span class="key">Shift</span> Sprint <span class="sep">·</span>
+    <span class="key">V</span> Fly <span class="sep">·</span>
+    <span class="key">LMB (1-3)</span> Mine <span class="sep">·</span>
+    <span class="key">RMB (4-9)</span> Place <span class="sep">·</span>
+    <span class="key">[F]</span> Pilot <span class="sep">·</span>
+    <span class="key">[R]</span> Stride <span class="sep">·</span>
+    <span class="key">[H]</span> Controls
+  </div>
+
+  <div id="loading">
+    <div class="loading-logo">STRIDECRAFT</div>
+    <div class="loading-text">Raising the valley…</div>
+  </div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
