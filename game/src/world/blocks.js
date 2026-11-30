@@ -57,7 +57,11 @@ export class WorldBlocks {
         ? this.glowMaterial
         : this.solidMaterial;
 
-    const mesh = new THREE.InstancedMesh(geometry, material, CAPACITY);
+    // Guard: if the geometry built empty (should not happen for a 1x1x1 box)
+    // fall back to a tiny non-null geometry so THREE.InstancedMesh never sees
+    // null and computeBoundingSphere never throws.
+    const safeGeo = geometry || new THREE.BoxGeometry(0.01, 0.01, 0.01);
+    const mesh = new THREE.InstancedMesh(safeGeo, material, CAPACITY);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.castShadow = false;
     mesh.receiveShadow = true;
@@ -152,11 +156,12 @@ export class WorldBlocks {
   /**
    * Standable surface near the feet: only block tops within step range count,
    * so walking under a bridge or high tower never teleports the player up.
+   * Returns -Infinity when no solid block supports the player.
    */
   supportHeight(x, z, feetY, step = 1.05) {
     const column = this.columns.get(`${Math.floor(x)},${Math.floor(z)}`);
-    if (!column) return 0;
-    let best = 0;
+    if (!column) return -Infinity;
+    let best = -Infinity;
     const limit = feetY + step;
     for (const y of column.keys()) {
       const top = y + 1;

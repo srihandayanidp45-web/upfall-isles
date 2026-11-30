@@ -15,6 +15,7 @@ export class Particles {
     this.mesh.receiveShadow = false;
     this.mesh.renderOrder = 1;
     scene.add(this.mesh);
+    this.mesh.geometry = geo;
 
     this.items = [];
     for (let i = 0; i < MAX; i++) {

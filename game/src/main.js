@@ -23,7 +23,6 @@ const seedParam = Number(params.get('seed'));
 const autoStart = params.get('start') === '1';
 
 const stage = document.getElementById('stage');
-const loading = document.getElementById('loading');
 
 let game = null;
 let sound = null;
@@ -35,7 +34,7 @@ function fatal(message, error) {
   console.error('[strided]', message, error);
   const ui = new UI({});
   ui.loadingError(message);
-  if (loading) loading.classList.remove('gone');
+
 }
 
 function boot() {
@@ -54,46 +53,82 @@ function boot() {
   const ui = new UI({
     onStart: () => {
       sound.init();
-      game.start(false);
+      try { game.start(false); } catch (e) { ui.loadingError(String(e)); }
     },
     onSandbox: () => {
       sound.init();
-      game.start(true);
+      try { game.start(true); } catch (e) { ui.loadingError(String(e)); }
     },
     onKeep: () => game.keepBuilding(),
     onAgain: () => game.playAgain(),
     onRestart: () => game.restartRun(),
   });
 
-  game = new Game(engine, atlas, sound, particles, ui, {
-    seed: Number.isFinite(seedParam) && seedParam > 0 ? seedParam : 1337,
-  });
+  try {
+    game = new Game(engine, atlas, sound, particles, ui, {
+      seed: Number.isFinite(seedParam) && seedParam > 0 ? seedParam : 1337,
+    });
+  } catch (error) {
+    fatal('STRIDECRAFT failed to start. Reload the page.', error);
+  }
 
-  // Handy for debugging from the console; harmless in production.
-  window.__game = game;
-
-  // The audio context can only start after a gesture.
-  const warmAudio = () => {
-    sound.init();
-    window.removeEventListener('pointerdown', warmAudio);
-    window.removeEventListener('keydown', warmAudio);
-  };
-  window.addEventListener('pointerdown', warmAudio);
-  window.addEventListener('keydown', warmAudio);
+  // Bind start button
+  const startBtn = document.getElementById('btn-start');
+  const sandboxBtn = document.getElementById('btn-sandbox');
+  if (startBtn) {
+    startBtn.addEventListener('click', () => {
+      try {
+        // Hide title screen immediately
+        const title = document.getElementById('title');
+        if (title) {
+          title.style.display = 'none';
+          title.style.pointerEvents = 'none';
+        }
+        // Reset frame clock to prevent dt freeze
+        lastTime = performance.now();
+        last = performance.now();
+        // Start game
+        game.start(false);
+        ui.hideLoading();
+        // Request pointer lock safely
+        try { canvas.requestPointerLock?.(); } catch (e) { console.warn('Pointer lock failed:', e); }
+      } catch (e) {
+        ui.loadingError(String(e));
+      }
+    });
+  }
+  if (sandboxBtn) {
+    sandboxBtn.addEventListener('click', () => {
+      try {
+        const title = document.getElementById('title');
+        if (title) {
+          title.style.display = 'none';
+          title.style.pointerEvents = 'none';
+        }
+        lastTime = performance.now();
+        last = performance.now();
+        game.start(true);
+        ui.hideLoading();
+        try { canvas.requestPointerLock?.(); } catch (e) { console.warn('Pointer lock failed:', e); }
+      } catch (e) {
+        ui.loadingError(String(e));
+      }
+    });
+  }
 
   window.addEventListener('resize', () => engine.resize());
   engine.resize();
 
   if (autoStart) {
-    game.start(false);
-    ui.hideLoading();
+    try { game.start(false); ui.hideLoading(); } catch (e) { ui.loadingError(String(e)); }
   }
 
   let last = performance.now();
   const loop = (now) => {
     requestAnimationFrame(loop);
     // Clamp the step so a tab regaining focus never launches the player.
-    const dt = Math.min(0.05, Math.max(0.0001, (now - last) / 1000));
+    const rawDt = Math.max(0, (now - last) / 1000);
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
     last = now;
 
     game.update(dt, now / 1000);
@@ -111,7 +146,6 @@ function boot() {
       } catch (error) {
         console.error('[strided] shot staging failed', error);
       }
-      // Two frames after staging: textures uploaded, matrices settled.
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           window.__shotReady = true;

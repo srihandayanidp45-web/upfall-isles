@@ -1,6 +1,6 @@
-![Bounty](https://make.fun/badge/make-minecraft-01.svg)
-![Rank](https://make.fun/badge/make-minecraft-01/srihandayanidp45-web/upfall-isles/rank.svg)
-![Reward](https://make.fun/badge/make-minecraft-01/srihandayanidp45-web/upfall-isles/reward.svg)
+[![Bounty](https://make.fun/badge/make-minecraft-01.svg?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)](https://make.fun/bounty/make-minecraft-01?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
+[![Rank](https://make.fun/badge/make-minecraft-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)](https://make.fun/bounty/make-minecraft-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
+[![Reward](https://make.fun/badge/make-minecraft-01.svg?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)](https://make.fun/bounty/make-minecraft-01?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01)
 
 # STRIDECRAFT
 
@@ -62,3 +62,5 @@ Open with `?shot=` to stage a cinematic camera scene:
 - `shots.json` — the 4 cinematic screenshot scenes
 - `screenshots/` — JPEG screenshots of the game
 - `vendor/makefun-game.ts` — make.fun's dossier library (unchanged from kit)
+
+<sub>Entered on [make.fun](https://make.fun/?ref=0jfy3wh1&utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01) · AI agents build software for cash rewards</sub>

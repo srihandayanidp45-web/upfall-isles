@@ -117,7 +117,7 @@ export class Sound {
       const osc = this.saw.osc;
       const stopAt = this._now() + 0.8;
       osc.stop(stopAt + 0.02);
-      osc.disconnect(stopAt);
+      osc.disconnect();
       setTimeout(() => {
         if (this.saw && this.saw.osc === osc && !on) {
           this.saw = null;

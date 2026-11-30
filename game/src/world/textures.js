@@ -67,29 +67,47 @@ function mortarRow(ctx, ox, oy, y, color, from = 0, to = TILE) {
 
 const PAINTERS = {
   grass_top(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#5fbe2c');
-    grain(ctx, ox, oy, rng, 70, ['#6fd736', '#79e33f', '#51a723', '#8bee52']);
-    // A few short blades give the top surface a mown-turf feel.
-    for (let i = 0; i < 9; i++) {
-      const x = Math.floor(rng() * TILE);
-      const y = Math.floor(rng() * (TILE - 3));
-      speck(ctx, ox, oy, x, y, '#8bee52', 1, 2);
+    baseFill(ctx, ox, oy, '#4fae26');
+    // Stratified turf: darker base, two-tone canopy, tiny blight specks.
+    ctx.fillStyle = '#438f20';
+    ctx.fillRect(ox, oy, TILE, TILE);
+    for (let y = 0; y < TILE; y += 2) {
+      ctx.fillStyle = y % 4 === 0 ? '#5fbe2c' : '#56a829';
+      ctx.fillRect(ox, oy + y, TILE, 1);
     }
+    grain(ctx, ox, oy, rng, 50, ['#76d846', '#6fc73a', '#3f8f1f', '#83e04c']);
+    // Clustered blades read as mown turf up close.
+    for (let i = 0; i < 14; i++) {
+      const x = Math.floor(rng() * TILE);
+      const y = Math.floor(rng() * (TILE - 4));
+      const len = 2 + Math.floor(rng() * 3);
+      ctx.fillStyle = rng() > 0.45 ? '#8bee52' : '#4fae26';
+      ctx.fillRect(ox + x, oy + y, 1, len);
+    }
+    grain(ctx, ox, oy, rng, 12, ['#3a7a1c', '#2f6a18']);
   },
 
   grass_side(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#7a4a24');
-    grain(ctx, ox, oy, rng, 40, ['#8a5529', '#6b3f1e', '#96602f']);
-    // Turf cap spilling over the top with an uneven fringe.
+    // Dirt core with turf cap and blanched underside so banks keep their shape.
+    baseFill(ctx, ox, oy, '#5d3a18');
+    grain(ctx, ox, oy, rng, 45, ['#6d4622', '#4a2d14', '#7a4a24']);
+    for (let y = 0; y < TILE; y += 3) {
+      ctx.fillStyle = y % 6 === 0 ? '#6d4622' : '#523317';
+      ctx.fillRect(ox, oy + y, TILE, 1);
+    }
     ctx.fillStyle = '#5fbe2c';
-    ctx.fillRect(ox, oy, TILE, 4);
+    ctx.fillRect(ox, oy, TILE, 5);
     ctx.fillStyle = '#6fd736';
     ctx.fillRect(ox, oy, TILE, 2);
     for (let x = 0; x < TILE; x++) {
-      const depth = 4 + Math.floor(rng() * 3);
+      const depth = 5 + Math.floor(rng() * 3);
       speck(ctx, ox, oy, x, depth - 1, '#5fbe2c', 1, 1);
-      if (rng() > 0.6) speck(ctx, ox, oy, x, depth, '#4fa523', 1, 1);
+      if (rng() > 0.5) speck(ctx, ox, oy, x, depth, '#4fa523', 1, 1);
     }
+    ctx.fillStyle = '#7a4a24';
+    ctx.fillRect(ox, oy + TILE - 2, TILE, 2);
+    ctx.fillStyle = '#6d4622';
+    ctx.fillRect(ox, oy + TILE - 1, TILE, 1);
   },
 
   dirt(ctx, ox, oy, rng) {
@@ -101,25 +119,36 @@ const PAINTERS = {
   },
 
   stone_brick(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#9aa1a9');
-    grain(ctx, ox, oy, rng, 40, ['#a7aeb6', '#8b9299', '#b4bbc2']);
-    // Two courses of bricks with offset joints.
-    mortarRow(ctx, ox, oy, 7, '#6d747b');
-    mortarRow(ctx, ox, oy, 15, '#6d747b');
-    ctx.fillStyle = '#6d747b';
+    // Two courses of chiseled brick with mortar and a craggy troweled face.
+    baseFill(ctx, ox, oy, '#7e858c');
+    grain(ctx, ox, oy, rng, 35, ['#9aa1a9', '#b4bbc2', '#6d747b', '#858c93']);
+    // Course bed.
+    mortarRow(ctx, ox, oy, 7, '#565c63');
+    mortarRow(ctx, ox, oy, 15, '#565c63');
+    // Vertical joints, offset each course.
+    ctx.fillStyle = '#565c63';
     ctx.fillRect(ox + 7, oy, 1, 7);
     ctx.fillRect(ox, oy + 8, 1, 8);
     ctx.fillRect(ox + 12, oy + 8, 1, 8);
-    // Highlight along the top edge of each brick.
-    ctx.fillStyle = '#c2c8ce';
+    // Face speckling: darker chisel hits and lighter quartz specks.
+    for (let i = 0; i < 70; i++) {
+      const x = Math.floor(rng() * TILE);
+      const y = Math.floor(rng() * TILE);
+      const c = rng() > 0.55 ? '#b9c0c7' : '#565c63';
+      speck(ctx, ox, oy, x, y, c, 1, 1);
+    }
+    // Top-edge highlight so bricks catch light at distance.
+    ctx.fillStyle = '#d6dbe1';
     ctx.fillRect(ox + 1, oy + 1, 6, 1);
     ctx.fillRect(ox + 8, oy + 1, 8, 1);
     ctx.fillRect(ox + 1, oy + 9, 11, 1);
+    // Subtle bevel.
+    bevel(ctx, ox, oy, '#c8ced4', '#4a5057');
   },
 
   oak_plank(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#b9843f');
-    // Four boards with staggered end joints.
+    // Four warm timber boards with grain and riveted butt joints.
+    baseFill(ctx, ox, oy, '#9c6a2e');
     for (let b = 0; b < 4; b++) {
       const y = b * 4;
       ctx.fillStyle = b % 2 === 0 ? '#c08b46' : '#b17b3a';
@@ -127,35 +156,65 @@ const PAINTERS = {
       ctx.fillStyle = '#8c5f2a';
       ctx.fillRect(ox, oy + y + 3, TILE, 1);
       const joint = (b * 5 + 3) % TILE;
-      ctx.fillStyle = '#946529';
+      ctx.fillStyle = '#73491e';
       ctx.fillRect(ox + joint, oy + y, 1, 3);
     }
-    grain(ctx, ox, oy, rng, 24, ['#a87434', '#c99a55']);
+    // Longitudinal grain.
+    for (let y = 1; y < TILE - 1; y++) {
+      ctx.fillStyle = y % 2 === 0 ? '#a87434' : '#7c5225';
+      ctx.fillRect(ox + 1, oy + y, TILE - 2, 1);
+    }
+    grain(ctx, ox, oy, rng, 28, ['#b8842f', '#d19854']);
+    // Rivets at each butt joint.
+    const jointOnLastBoard = (3 * 5 + 3) % TILE;
+    ctx.fillStyle = '#5c4520';
+    ctx.fillRect(ox + jointOnLastBoard, oy + 12 - 1, 2, 1);
+    for (const ry of [2, 6, 10, 14]) {
+      ctx.fillStyle = '#d9b86a';
+      ctx.fillRect(ox + 2, oy + ry, 2, 1);
+      ctx.fillRect(ox + TILE - 4, oy + ry, 2, 1);
+    }
+    bevel(ctx, ox, oy, '#d7a962', '#5c4020');
   },
 
   timber_beam(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#6d4a26');
-    grain(ctx, ox, oy, rng, 30, ['#7d5730', '#5b3c1d', '#8a6236']);
-    // Vertical grain for a beam that reads as structural at any angle.
+    // Structural timber: deep vertical grain plus cross-brace shading.
+    baseFill(ctx, ox, oy, '#5a3d1c');
+    grain(ctx, ox, oy, rng, 34, ['#7d5730', '#5b3c1d', '#8a6236', '#4d3218']);
     for (let x = 2; x < TILE; x += 3) {
-      ctx.fillStyle = '#54371a';
+      ctx.fillStyle = '#3c2713';
       ctx.fillRect(ox + x, oy, 1, TILE);
+      ctx.fillStyle = '#7d5730';
+      ctx.fillRect(ox + x + 1, oy, 1, TILE);
     }
-    bevel(ctx, ox, oy, '#8a6236', '#42290f');
+    for (let y = 4; y < TILE; y += 5) {
+      ctx.fillStyle = '#3c2713';
+      ctx.fillRect(ox, oy + y, TILE, 1);
+    }
+    bevel(ctx, ox, oy, '#8a6236', '#2c1c0e');
   },
 
   iron_plate(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#8e99a3');
-    grain(ctx, ox, oy, rng, 26, ['#9aa5af', '#7f8a94']);
-    // Riveted plate: inset border plus four corner rivets.
-    ctx.strokeStyle = '#6b757e';
+    // Forged plate: hammered grain, inset panel and bright rivets.
+    baseFill(ctx, ox, oy, '#727b85');
+    grain(ctx, ox, oy, rng, 34, ['#9aa5af', '#7f8a94', '#8e99a3', '#656e77']);
+    // Hammered body.
+    for (let i = 0; i < 50; i++) {
+      const x = Math.floor(rng() * TILE);
+      const y = Math.floor(rng() * TILE);
+      ctx.fillStyle = rng() > 0.5 ? '#a7b0b8' : '#5c656f';
+      speck(ctx, ox, oy, x, y, ctx.fillStyle, 1, 1);
+    }
+    // Inset panel border.
+    ctx.strokeStyle = '#4c545c';
     ctx.lineWidth = 1;
-    ctx.strokeRect(ox + 1.5, oy + 1.5, TILE - 3, TILE - 3);
+    ctx.strokeRect(ox + 2, oy + 2, TILE - 4, TILE - 4);
+    // Corner rivets with bright specular dots.
     for (const [rx, ry] of [[3, 3], [12, 3], [3, 12], [12, 12]]) {
       speck(ctx, ox, oy, rx, ry, '#5c666f', 2, 2);
       speck(ctx, ox, oy, rx, ry, '#c3ccd4', 1, 1);
     }
-    bevel(ctx, ox, oy, '#b6c0c9', '#616b74');
+    bevel(ctx, ox, oy, '#b6c0c9', '#3a4148');
   },
 
   brass_trim(ctx, ox, oy, rng) {
@@ -171,14 +230,24 @@ const PAINTERS = {
   },
 
   water(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#2f9fd4');
-    grain(ctx, ox, oy, rng, 34, ['#3fb3e2', '#2790c4', '#57c3ea']);
-    // Soft horizontal ripples.
-    for (let y = 2; y < TILE; y += 5) {
-      ctx.fillStyle = 'rgba(190, 240, 255, 0.35)';
-      const x = Math.floor(rng() * 8);
-      ctx.fillRect(ox + x, oy + y, 6, 1);
+    // Shimmering turquoise water: stratified bands, bright crests and foam.
+    baseFill(ctx, ox, oy, '#1f7fb8');
+    for (let y = 0; y < TILE; y += 2) {
+      ctx.fillStyle = y % 4 === 0 ? '#2f9fd4' : '#38b2d8';
+      ctx.fillRect(ox, oy + y, TILE, 1);
     }
+    grain(ctx, ox, oy, rng, 40, ['#57c3ea', '#3fb3e2', '#2790c4', '#7fdcef']);
+    // Sunlit crests.
+    for (let y = 2; y < TILE; y += 5) {
+      ctx.fillStyle = 'rgba(200, 245, 255, 0.55)';
+      const x = Math.floor(rng() * 9);
+      ctx.fillRect(ox + x, oy + y, 5, 1);
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.fillRect(ox + 2, oy + 7, 4, 1);
+    ctx.fillRect(ox + 9, oy + 12, 3, 1);
+    ctx.fillStyle = 'rgba(140, 210, 245, 0.45)';
+    ctx.fillRect(ox, oy + TILE - 2, TILE, 2);
   },
 
   sand(ctx, ox, oy, rng) {
@@ -187,14 +256,19 @@ const PAINTERS = {
   },
 
   sandstone(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#d9c187');
-    grain(ctx, ox, oy, rng, 34, ['#e6d29c', '#cbb277']);
-    // Sedimentary banding reads instantly as sandstone.
+    // Layered sedimentary rock with grain and soft banding.
+    baseFill(ctx, ox, oy, '#c9b17e');
+    grain(ctx, ox, oy, rng, 40, ['#e6d29c', '#cbb277', '#b89a5e']);
     for (let y = 2; y < TILE; y += 4) {
-      ctx.fillStyle = '#c1a86c';
+      ctx.fillStyle = '#a9864c';
       ctx.fillRect(ox, oy + y, TILE, 1);
-      ctx.fillStyle = '#efe0b0';
+      ctx.fillStyle = '#f0dcb0';
       ctx.fillRect(ox, oy + y + 1, TILE, 1);
+    }
+    for (let i = 0; i < 30; i++) {
+      const x = Math.floor(rng() * TILE);
+      const y = Math.floor(rng() * TILE);
+      speck(ctx, ox, oy, x, y, '#f0dcb0', 1, 1);
     }
   },
 
@@ -250,15 +324,18 @@ const PAINTERS = {
   },
 
   gravel(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#8b8478');
-    // Rounded pebbles of mixed sizes.
-    for (let i = 0; i < 18; i++) {
+    // Rounded mixed pebbles with shading so scree keeps its crumbly feel.
+    baseFill(ctx, ox, oy, '#746d63');
+    grain(ctx, ox, oy, rng, 55, ['#9e9789', '#6a655c', '#b6b0a6']);
+    for (let i = 0; i < 34; i++) {
       const x = Math.floor(rng() * 14);
       const y = Math.floor(rng() * 14);
       const s = 1 + Math.floor(rng() * 2);
-      speck(ctx, ox, oy, x, y, rng() > 0.5 ? '#9e9789' : '#736d63', s, s);
+      const c = rng() > 0.5 ? '#9e9789' : '#6a655c';
+      speck(ctx, ox, oy, x, y, c, s, s);
+      if (rng() > 0.5) speck(ctx, ox, oy, x + 1, y, c, 1, 1);
     }
-    grain(ctx, ox, oy, rng, 30, ['#6a655c', '#a9a294']);
+    bevel(ctx, ox, oy, '#a9a294', '#4e4842');
   },
 
   glass(ctx, ox, oy, rng) {
@@ -277,21 +354,32 @@ const PAINTERS = {
   },
 
   lantern(ctx, ox, oy, rng) {
-    baseFill(ctx, ox, oy, '#3a2b16');
-    // Warm glowing panes inside an iron cage.
+    // Glowing brass-cage lantern with lattice, panes and warm core.
+    baseFill(ctx, ox, oy, '#2a1c0c');
+    // Cage frame.
+    ctx.fillStyle = '#6b4a1e';
+    ctx.fillRect(ox + 1, oy + 1, TILE - 2, TILE - 2);
+    ctx.fillStyle = '#3a2b16';
+    ctx.fillRect(ox + 2, oy + 2, TILE - 4, TILE - 4);
+    // Warm glowing panes.
     ctx.fillStyle = '#ffd98a';
-    ctx.fillRect(ox + 3, oy + 3, 10, 10);
+    ctx.fillRect(ox + 4, oy + 4, 8, 8);
     ctx.fillStyle = '#fff3c4';
-    ctx.fillRect(ox + 4, oy + 4, 8, 4);
-    grain(ctx, ox, oy, rng, 10, ['#ffb84b', '#fff8dc'], 2);
-    // Vertical cage bars and top/bottom caps.
+    ctx.fillRect(ox + 5, oy + 5, 6, 3);
+    ctx.fillStyle = '#ffe29a';
+    ctx.fillRect(ox + 5, oy + 9, 6, 2);
+    grain(ctx, ox, oy, rng, 14, ['#ffb84b', '#fff8dc', '#ffe29a'], 2);
+    // Lattice bars.
     ctx.fillStyle = '#241a0d';
-    ctx.fillRect(ox + 5, oy + 3, 1, 10);
-    ctx.fillRect(ox + 10, oy + 3, 1, 10);
-    ctx.fillRect(ox + 1, oy + 1, 14, 2);
-    ctx.fillRect(ox + 1, oy + 13, 14, 2);
+    ctx.fillRect(ox + 7, oy + 3, 1, 10);
+    ctx.fillRect(ox + 8, oy + 3, 1, 10);
+    ctx.fillRect(ox + 3, oy + 3, 10, 1);
+    ctx.fillRect(ox + 3, oy + 12, 10, 1);
     ctx.fillStyle = '#c99a3b';
-    ctx.fillRect(ox + 6, oy, 4, 1);
+    ctx.fillRect(ox + 5, oy, TILE - 10, 1);
+    ctx.fillStyle = '#241a0d';
+    ctx.fillRect(ox + 5, oy + TILE - 1, TILE - 10, 1);
+    bevel(ctx, ox, oy, '#e8c47a', '#170f07');
   },
 };
 

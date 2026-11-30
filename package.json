@@ -8,6 +8,24 @@
   },
   "type": "module",
   "devDependencies": {
-    "esbuild": "^0.25.0"
-  }
+    "esbuild": "^0.25.0",
+    "playwright": "^1.65.1"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "detect-libc": "^2.1.2",
+    "semver": "^7.8.6",
+    "sharp": "^0.35.6"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srihandayanidp45-web/upfall-isles.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/srihandayanidp45-web/upfall-isles/issues"
+  },
+  "homepage": "https://github.com/srihandayanidp45-web/upfall-isles#readme"
 }
