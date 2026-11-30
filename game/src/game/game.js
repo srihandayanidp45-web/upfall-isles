@@ -1,3 +1,20 @@
+// STRIDECRAFT — game controller.
+//
+// One class owns the run: the walking fortress, the on-foot player, the nine
+// slot hotbar, mining and building, relic claiming, the victory hand-in and the
+// fall-from-the-world restart. Rendering and input plumbing live in engine.js
+// and main.js; everything that decides what happens in the valley lives here.
+//
+// States
+//   'title'    the orbit camera behind the menu
+//   'playing'  build view (on foot) or pilot view (at the helm)
+//   'victory'  Sunspire conquered, score card up
+//   'fail'     the player fell out of the world
+//
+// Modes
+//   'build'  first person on foot: mine, place, fly, walk
+//   'pilot'  third person at the helm: drive the legs, leap, turn
+
 import * as THREE from '../../vendor/three.module.min.js';
 import { World, SUMMIT, BIOMES, SPAWN } from '../world/worldgen.js';
 import { Terrain } from '../world/terrain.js';
@@ -9,6 +26,8 @@ import { ViewModel } from '../entities/viewmodel.js';
 import { makeAtlasMaterial } from '../world/mesh-builder.js';
 import { Player } from './player.js';
 import { placeBlockAt, ghostKeyForTarget } from '../world/solid-collision.js';
+
+// --------------------------------------------------------------- constants ---
 
 const HOTBAR = [
   { id: 'pickaxe', kind: 'tool', label: 'Pickaxe' },
@@ -23,7 +42,25 @@ const HOTBAR = [
 ];
 
 const EYE_HEIGHT = 1.7;
-const REACH = 6.5;
+// Reach: comfortable arm's length. Terrain, trunks and deck faces all resolve
+// to a target from a normal standing distance.
+const REACH = 7.5;
+
+const WALK_SPEED = 5.4;
+const SPRINT_SPEED = 8.6;
+const FLY_SPEED = 14;
+const JUMP_VELOCITY = 8.6;
+const GRAVITY_LIMIT = -50;
+const FALL_LIMIT = -20;
+
+const GHOST_COLORS = {
+  stone: 0xb9bfc7,
+  plank: 0xc08b4e,
+  glass: 0xd8f7ff,
+  lantern: 0xffe7a4,
+  grass: 0x62d926,
+  steel: 0xa7b2ba,
+};
 
 const BLOCK_PARTICLES = {
   stone: [0x8b9098, 0xa6acb4, 0x6b7076, 0xb9bfc7],
@@ -34,8 +71,19 @@ const BLOCK_PARTICLES = {
   steel: [0x7c878f, 0xa7b2ba, 0x5a636b, 0xc99a3b],
 };
 
+const TERRAIN_PARTICLES = {
+  0: [0x62d926, 0x6b4423, 0x7c5229, 0x55c31f],
+  1: [0xe3d09a, 0xd6c188, 0xcbb47a],
+  2: [0xd9c187, 0xc1a86c, 0xefe0b0],
+  3: [0xf3f8ff, 0xdfe9f6, 0xcfe0f2],
+  4: [0x8b9098, 0xa6acb4, 0x6b7076],
+  5: [0x8b8478, 0x9e9789, 0x736d63],
+};
+
+// ------------------------------------------------------------------- class ---
+
 export class Game {
-  constructor(engine, atlas, sound, particles, ui) {
+  constructor(engine, atlas, sound, particles, ui, options = {}) {
     this.engine = engine;
     this.scene = engine.scene;
     this.camera = engine.camera;
@@ -49,16 +97,17 @@ export class Game {
     this.mode = 'build';
     this.sandbox = false;
 
-    this.world = new World(1337);
+    // World → renderer → props → shrines → placed blocks → fortress.
+    this.world = new World(options.seed ?? 1337);
+    this.startPoint = { x: SPAWN.x, z: SPAWN.z };
     this.terrain = new Terrain(this.world, atlas, this.scene, this.material);
+    this.worldBlocks = new WorldBlocks(this.scene, atlas);
 
-    const start = { x: SPAWN.x, z: SPAWN.z };
-    this.startPoint = start;
-    // heading = 0 points the prow north (-Z), up the valley toward Sunspire.
     this.fortress = new Fortress(this.scene, atlas, this.material, this.world, {
-      x: start.x,
-      z: start.z,
+      x: this.startPoint.x,
+      z: this.startPoint.z,
       heading: 0,
+      worldBlocks: this.worldBlocks,
     });
     this.fortress.setSaw(true);
     this.fortress.onFootLand = (pos) => {
@@ -67,25 +116,21 @@ export class Game {
     };
     this.fortress.onSmoke = (pos) => this.particles.smoke(pos);
 
-    this.props = new Props(this.world, atlas, this.scene, this.material, start);
+    this.props = new Props(this.world, atlas, this.scene, this.material, this.startPoint);
     this.waystones = new Waystones(this.world, atlas, this.scene, this.material);
-    this.worldBlocks = new WorldBlocks(this.scene, atlas);
 
-    // On-foot player state: freePos is the feet position. Define it BEFORE
-    // the Player constructor so the starting coordinates are available.
-    this.freePos = new THREE.Vector3(start.x + 16, 0, start.z + 21);
+    // On-foot player. freePos is the feet position the camera and HUD read.
+    this.freePos = new THREE.Vector3(SPAWN.x + 16, 0, SPAWN.z + 21);
+    this.player = new Player(
+      this.world, this.worldBlocks, this.waystones, this.props,
+      this.freePos.x, this.freePos.z, this.freePos.y,
+    );
 
-    // True 3D AABB player physics: terrain, world-blocks, trees and waystones
-    // are all solid, and each axis is resolved independently so the player can
-    // never clip through a cliff face, a Waystone stone or a tree trunk.
-    this.player = new Player(this.world, this.worldBlocks, this.waystones, this.props,
-      this.freePos.x, this.freePos.z, this.freePos.y);
-
-    // The camera carries the held-item viewmodel, so it must be in the scene.
+    // The camera must be in the scene: the held viewmodel is parented to it.
     this.scene.add(this.camera);
     this.viewmodel = new ViewModel(this.camera, atlas);
 
-    // Thin dark selection wireframe.
+    // Target wireframe…
     this.highlight = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
       new THREE.LineBasicMaterial({ color: 0x0b0f12, transparent: true, opacity: 0.9 }),
@@ -93,27 +138,43 @@ export class Game {
     this.highlight.visible = false;
     this.scene.add(this.highlight);
 
+    // …and the translucent ghost cube for placement (slots 4-9).
+    this.ghost = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      }),
+    );
+    this.ghost.visible = false;
+    this.scene.add(this.ghost);
+
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2(0, 0);
     this.target = null;
     this.targetTimer = 0;
 
+    // Camera rigs.
     this.lookYaw = 0;
     this.lookPitch = 0;
+    this.freeYaw = 0;
+    this.freePitch = 0;
     this.titleOrbit = 0.2;
-    this.camTarget = new THREE.Vector3(start.x, 20, start.z);
-    this.camPos = new THREE.Vector3(start.x + 8, 30, start.z + 40);
+    this.camPos = new THREE.Vector3(SPAWN.x + 8, 30, SPAWN.z + 40);
+    this.camTarget = new THREE.Vector3(SPAWN.x, 20, SPAWN.z);
     this.camSnap = true;
     this.camera.rotation.order = 'YXZ';
 
+    // Player state mirror (the Player owns the real physics values).
     this.playerVel = new THREE.Vector3();
-    this.freeYaw = 0;
-    this.freePitch = 0;
     this.flying = false;
     this.grounded = true;
+    this.sprint = false;
     this.lastSpaceDown = 0;
-    this.snapPlayerBesideFortress();
 
+    // Run bookkeeping.
     this.elapsed = 0;
     this.harvested = 0;
     this.resources = 40;
@@ -125,12 +186,14 @@ export class Game {
     this.hudTimer = 0;
     this.relicProximityTimer = 0;
     this.victoryShown = false;
+    this.fallShown = false;
     this.keys = new Set();
     this.locked = false;
     this.wrongToolTimer = 0;
 
     this.ui.buildHotbar(HOTBAR);
     this.setHotbar(0);
+    this.snapPlayerBesideFortress();
     this.bindInput();
     this.updateCamera(1, true);
   }
@@ -139,22 +202,44 @@ export class Game {
     return HOTBAR[this.selectedHotbar];
   }
 
+  get relics() {
+    return this.waystones.collectedCount;
+  }
+
+  // ---------------------------------------------------------------- hotbar ---
+
   setHotbar(index) {
     const n = HOTBAR.length;
     this.selectedHotbar = ((index % n) + n) % n;
     this.ui.setHotbar(this.selectedHotbar);
+    // Rebuild the held model on the same frame so keys 1-9 and the wheel swap
+    // the tool or block in hand instantly.
     this.viewmodel.setItem(HOTBAR[this.selectedHotbar]);
+    if (this.state === 'playing' && this.mode === 'build') {
+      this.target = this.findTarget();
+      this.updateHighlight(this.target);
+    }
   }
 
-  // ---------------------------------------------------------------- input ---
+  // ----------------------------------------------------------------- input ---
+
   bindInput() {
     const canvas = this.engine.renderer.domElement;
 
     this.onKeyDown = (e) => {
-      if (e.repeat) return;
       const code = e.code;
+      if (e.repeat) {
+        this.keys.add(code);
+        return;
+      }
 
-      if (code === 'KeyR' && this.state === 'playing') {
+      // Restart is a deliberate, screen-only action.
+      if (code === 'KeyR' && (this.state === 'victory' || this.state === 'fail')) {
+        this.restartRun();
+        return;
+      }
+
+      if (this.state === 'playing' && code === 'KeyR') {
         const anchored = !this.fortress.anchored;
         this.fortress.setAnchored(anchored);
         this.sound.stomp();
@@ -165,14 +250,14 @@ export class Game {
         this.toggleFly();
       }
 
-      if (code === 'KeyF' && (this.state === 'playing' || this.state === 'victory')) {
-        if (this.state === 'victory') return;
+      if (code === 'KeyF' && this.state === 'playing') {
         this.camSnap = true;
         if (this.mode === 'build') {
           this.mode = 'pilot';
           this.fortress.setAnchored(false);
           this.viewmodel.group.visible = false;
           this.highlight.visible = false;
+          this.ghost.visible = false;
           this.lookYaw = 0;
           this.lookPitch = 0;
           this.ui.toast('HELM ENGAGED — W/S DRIVE · A/D TURN · [R] ANCHOR · SPACE LEAP');
@@ -182,6 +267,7 @@ export class Game {
           this.snapPlayerBesideFortress();
           this.ui.toast('ON FOOT — WASD · SPACE JUMP · [V] FLY · [F] HELM');
         }
+        this.updateHud(true);
       }
 
       if (code === 'KeyH' && this.state === 'playing') {
@@ -193,17 +279,14 @@ export class Game {
         e.preventDefault();
         if (this.mode === 'build') {
           const now = performance.now();
+          // Double tap in the air toggles flight; a single tap jumps.
           if (now - this.lastSpaceDown < 300) {
-            // Only toggle fly on double-tap when already airborne, so rapid
-            // jumping on steps/ledges does not accidentally activate fly mode.
-            if (!this.grounded || this.player.vy > 0) {
-              this.toggleFly();
-            }
+            if (!this.grounded || this.player.vy > 0) this.toggleFly();
             this.lastSpaceDown = 0;
           } else {
             this.lastSpaceDown = now;
             if (!this.flying && this.grounded) {
-              this.player.vy = 8.6;
+              this.player.vy = JUMP_VELOCITY;
               this.grounded = false;
             }
           }
@@ -219,7 +302,7 @@ export class Game {
 
       if (code.startsWith('Digit')) {
         const n = Number(code.slice(5)) - 1;
-        if (n >= 0 && n < HOTBAR.length && this.state !== 'title') {
+        if (n >= 0 && n < HOTBAR.length && this.state === 'playing') {
           this.setHotbar(n);
           this.ui.toast(`SELECTED: ${HOTBAR[n].label.toUpperCase()}`);
         }
@@ -227,18 +310,17 @@ export class Game {
 
       this.keys.add(code);
     };
+
     this.onKeyUp = (e) => this.keys.delete(e.code);
 
     this.onMouseMove = (e) => {
       if (!this.locked) return;
       const dx = e.movementX || 0;
       const dy = e.movementY || 0;
-              if (this.mode === 'pilot') {
+      if (this.mode === 'pilot') {
         this.lookYaw = THREE.MathUtils.clamp(this.lookYaw - dx * 0.0022, -2.6, 2.6);
-        // Mouse up looks up toward peaks and sky-beams; mouse down looks down.
         this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - dy * 0.0022, -1.35, 1.35);
       } else {
-        // First-person look: rotate in place, never orbit a pivot.
         this.freeYaw -= dx * 0.0024;
         this.freePitch = THREE.MathUtils.clamp(this.freePitch - dy * 0.0022, -1.45, 1.45);
       }
@@ -251,31 +333,39 @@ export class Game {
       if (!this.locked) {
         const lockRequest = canvas.requestPointerLock?.();
         if (lockRequest && typeof lockRequest.catch === 'function') lockRequest.catch(() => {});
-        return;
       }
+      if (this.mode !== 'build') return;
+
+      // The hand always reacts to the click, locked or not.
       if (e.button === 0) {
-        this.mineHeld = true;
-        this.mineCooldown = 0;
-        this.refreshTarget();
         this.viewmodel.swing();
+        this.refreshTarget();
+        if (this.locked) {
+          this.mineHeld = true;
+          this.mineCooldown = 0;
+        }
       } else if (e.button === 2) {
-        this.refreshTarget();
         this.viewmodel.swing();
-        this.buildQueued = true;
+        this.refreshTarget();
+        if (this.locked) this.buildQueued = true;
       }
     };
+
     this.onMouseUp = (e) => {
       if (e.button === 0) this.mineHeld = false;
     };
+
     this.onWheel = (e) => {
       if (this.state !== 'playing') return;
       e.preventDefault();
-      this.setHotbar(this.selectedHotbar + (e.deltaY > 0 ? 1 : -1));
+      if (this.mode === 'build') this.setHotbar(this.selectedHotbar + (e.deltaY > 0 ? 1 : -1));
     };
+
     this.onLockChange = () => {
       this.locked = document.pointerLockElement === canvas;
-      this.ui.setCrosshair(this.locked && this.state === 'playing');
+      this.ui.setCrosshair(this.locked && this.state === 'playing' && this.mode === 'build');
     };
+
     this.onContext = (e) => e.preventDefault();
 
     window.addEventListener('keydown', this.onKeyDown);
@@ -283,13 +373,17 @@ export class Game {
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mineHeld = false;
+    });
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     canvas.addEventListener('contextmenu', this.onContext);
     document.addEventListener('pointerlockchange', this.onLockChange);
-    window.addEventListener('blur', () => { this.keys.clear(); this.mineHeld = false; });
   }
 
-  /** Called by the UI when the player launches from the title screen. */
+  // ------------------------------------------------------------------ start ---
+
   start(sandbox = false) {
     this.sandbox = sandbox;
     this.state = 'playing';
@@ -298,25 +392,27 @@ export class Game {
     this.elapsed = 0;
     this.harvested = 0;
     this.resources = 40;
-    this.selectedHotbar = 0;
     this.victoryShown = false;
+    this.fallShown = false;
+    this.selectedHotbar = 0;
     this.setHotbar(0);
     this.snapPlayerBesideFortress();
     this.camSnap = true;
     this.viewmodel.group.visible = true;
     this.ui.showGame(sandbox);
-    // Defer crosshair visibility to onLockChange so it only appears once
-    // pointer lock is actually acquired.
     this.updateHud(true);
     this.ui.toast(sandbox
       ? 'SANDBOX — ON FOOT · MINE · BUILD ANYWHERE · [V] FLY · [F] HELM'
       : 'EXPEDITION — ON FOOT · MINE · BUILD ANYWHERE · [V] FLY · [F] HELM');
   }
 
-  // ---------------------------------------------------------------- score ---
-  get relics() {
-    return this.waystones.collectedCount;
+  /** Reload into a fresh expedition (used by both restart buttons and R). */
+  restartRun() {
+    const base = window.location.pathname;
+    window.location.href = `${base}?start=1`;
   }
+
+  // ------------------------------------------------------------------ score ---
 
   computeScores() {
     const relicsScore = this.relics * 1000;
@@ -334,6 +430,10 @@ export class Game {
     this.state = 'victory';
     this.mineHeld = false;
     this.fortress.setAnchored(true);
+    this.highlight.visible = false;
+    this.ghost.visible = false;
+    this.viewmodel.group.visible = false;
+    this.ui.setCrosshair(false);
     if (document.pointerLockElement) document.exitPointerLock();
     const scores = this.computeScores();
     this.sound.victory();
@@ -347,34 +447,59 @@ export class Game {
     this.ui.toast('THE CITADEL WALKS ON');
   }
 
-  playAgain() {
-    const base = window.location.pathname;
-    window.location.href = `${base}?start=1`;
+  /** The floor fell away: black screen with a restart, no pointer lock. */
+  triggerFall() {
+    if (this.fallShown) return;
+    this.fallShown = true;
+    this.state = 'fail';
+    this.mineHeld = false;
+    this.keys.clear();
+    this.flying = false;
+    this.player.flying = false;
+    this.highlight.visible = false;
+    this.ghost.visible = false;
+    this.viewmodel.group.visible = false;
+    this.ui.setCrosshair(false);
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.ui.showFall({
+      relics: this.relics,
+      relicsTotal: this.waystones.total,
+      blocks: this.fortress.playerBuilt,
+      elapsed: this.elapsed,
+    });
   }
 
-  // ------------------------------------------------------------- targeting ---
+  playAgain() {
+    this.restartRun();
+  }
+
+  // -------------------------------------------------------------- targeting ---
+
   findTarget() {
+    if (this.mode !== 'build') return null;
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const reach = REACH;
+    this.raycaster.far = REACH;
     let best = null;
     const consider = (candidate) => {
       if (!candidate) return;
-      if (candidate.distance > reach) return;
+      if (candidate.distance > REACH) return;
       if (!best || candidate.distance < best.distance) best = candidate;
     };
 
     const f = this.fortress;
-    const hullHit = this.raycaster.intersectObjects(
-      [f.hullMesh, f.glowMesh].filter(Boolean),
-      false,
-    )[0];
+
+    // The hull first: it is the surface most builds land on.
+    const hullHit = this.raycaster.intersectObject(f.hullCollider, false)[0];
     if (hullHit) {
+      const normal = hullHit.face
+        ? hullHit.face.normal.clone().applyQuaternion(f.group.quaternion)
+        : new THREE.Vector3(0, 1, 0);
       consider({
         kind: 'fortress',
         distance: hullHit.distance,
         point: hullHit.point.clone(),
-        normal: hullHit.face.normal.clone(),
-        cell: f.blockCellFromHit(hullHit.point, hullHit.face.normal, 'mine'),
+        normal,
+        cell: f.blockCellFromHit(hullHit.point, normal, 'mine'),
       });
     }
 
@@ -395,11 +520,12 @@ export class Game {
         kind: 'tree',
         distance: tree.distance,
         point: tree.point.clone(),
+        normal: new THREE.Vector3(0, 1, 0),
         tree,
       });
     }
 
-    const ground = this.terrain.pick(this.raycaster);
+    const ground = this.terrain.pick(this.raycaster, REACH);
     if (ground) {
       consider({
         kind: 'terrain',
@@ -411,6 +537,7 @@ export class Game {
         height: ground.height,
       });
     }
+
     return best;
   }
 
@@ -420,23 +547,14 @@ export class Game {
     return this.target;
   }
 
+  /** Target outline plus, for block slots, the ghost cube at the place cell. */
   updateHighlight(target) {
-    if (!target || this.state !== 'playing') {
+    if (!target || this.state !== 'playing' || this.mode !== 'build') {
       this.highlight.visible = false;
+      this.ghost.visible = false;
       return;
     }
-    // Show a translucent ghost preview cube at the exact placement cell when
-    // a block slot (4-9) is selected.
-    if (this.selectedItem && this.selectedItem.kind === 'block') {
-      const ghostKey = ghostKeyForTarget(target);
-      if (ghostKey) {
-        const [gx, gy, gz] = ghostKey.split(',').map(Number);
-        this.highlight.position.set(gx + 0.5, gy + 0.5, gz + 0.5);
-        this.highlight.scale.setScalar(1.04);
-        this.highlight.visible = true;
-        return;
-      }
-    }
+
     let cx;
     let cy;
     let cz;
@@ -444,7 +562,7 @@ export class Game {
     if (target.kind === 'fortress') {
       const v = new THREE.Vector3(
         (target.cell.x + 0.5) * BLOCK,
-        (target.cell.y + 0.5) * BLOCK,
+        (target.cell.y + 0.5) * BLOCK + 2.6,
         (target.cell.z + 0.5) * BLOCK,
       );
       this.fortress.group.localToWorld(v);
@@ -457,91 +575,94 @@ export class Game {
     } else if (target.kind === 'terrain') {
       cx = Math.floor(target.point.x) + 0.5;
       cz = Math.floor(target.point.z) + 0.5;
-      cy = Math.abs(target.normal.y) > 0.5
-        ? target.height - 0.5
-        : Math.floor(target.point.y) + 0.5;
+      cy = Math.abs(target.normal.y) > 0.5 ? target.height - 0.5 : Math.floor(target.point.y) + 0.5;
       size = 1;
+    } else if (target.kind === 'tree') {
+      cx = target.point.x;
+      cy = target.point.y;
+      cz = target.point.z;
+      size = 1.2;
     } else {
       this.highlight.visible = false;
+      this.ghost.visible = false;
       return;
     }
+
     this.highlight.position.set(cx, cy, cz);
     this.highlight.scale.setScalar(size * 1.04);
     this.highlight.visible = true;
-  }
 
-  // -------------------------------------------------------------- actions ---
-  terrainTopTile(i, j) {
-    const k = this.world.index(i, j);
-    return this.world.topTiles[k];
-  }
-
-  toolMatches(target) {
-    if (!target) return false;
     const item = this.selectedItem;
-    if (!item || item.kind !== 'tool') return false;
-    if (target.kind === 'tree') return item.id === 'axe';
-    if (target.kind === 'fortress') {
-      const cell = target.cell;
-      const type = this.fortress.blocks.get(`${cell.x},${cell.y},${cell.z}`);
-      if (item.id === 'axe') return type === 'timber' || type === 'plank' || type === 'bark';
-      if (item.id === 'shovel') return type === 'grass';
-      return item.id === 'pickaxe';
+    if (item && item.kind === 'block') {
+      const ghostKey = ghostKeyForTarget(target);
+      if (ghostKey) {
+        const [gx, gy, gz] = ghostKey.split(',').map(Number);
+        this.ghost.position.set(gx + 0.5, gy + 0.5, gz + 0.5);
+        this.ghost.scale.setScalar(1);
+        this.ghost.material.color.setHex(GHOST_COLORS[item.type] ?? 0xffffff);
+        this.ghost.visible = true;
+      } else {
+        this.ghost.visible = false;
+      }
+    } else {
+      this.ghost.visible = false;
     }
-    if (target.kind === 'block') {
-      if (item.id === 'pickaxe') return target.block.type === 'stone' || target.block.type === 'steel' || target.block.type === 'glass';
-      if (item.id === 'axe') return target.block.type === 'plank';
-      if (item.id === 'shovel') return target.block.type === 'grass';
-      return false;
-    }
-    if (target.kind === 'terrain') {
-      const tile = this.terrainTopTile(target.i, target.j);
-      if (item.id === 'shovel') return tile === 0 || tile === 1;
-      if (item.id === 'pickaxe') return tile === 2 || tile === 3 || tile === 4 || tile === 5;
-      return false;
-    }
-    return false;
   }
 
-  /** Return the tool label required to mine the given target, or null if the
-  * target kind is not mineable. */
+  // ------------------------------------------------------- tool matching ---
+
+  terrainTopTile(i, j) {
+    return this.world.topTiles[this.world.index(i, j)];
+  }
+
+  /** Which tool the target demands, or null when it cannot be mined. */
   toolRequiredFor(target) {
     if (!target) return null;
     if (target.kind === 'tree') return 'AXE';
     if (target.kind === 'fortress') {
-      const cell = target.cell;
-      const type = this.fortress.blocks.get(`${cell.x},${cell.y},${cell.z}`);
+      const type = this.fortress.blockTypeAt(target.cell);
+      if (!type) return null;
       if (type === 'timber' || type === 'plank' || type === 'bark') return 'AXE';
       if (type === 'grass') return 'SHOVEL';
       return 'PICKAXE';
     }
     if (target.kind === 'block') {
-      if (target.block.type === 'stone' || target.block.type === 'steel' || target.block.type === 'glass') return 'PICKAXE';
       if (target.block.type === 'plank') return 'AXE';
       if (target.block.type === 'grass') return 'SHOVEL';
-      return null;
+      return 'PICKAXE';
     }
     if (target.kind === 'terrain') {
       const tile = this.terrainTopTile(target.i, target.j);
       if (tile === 0 || tile === 1) return 'SHOVEL';
-      if (tile === 2 || tile === 3 || tile === 4 || tile === 5) return 'PICKAXE';
-      return null;
+      return 'PICKAXE';
     }
     return null;
   }
 
+  toolMatches(target) {
+    const required = this.toolRequiredFor(target);
+    if (!required) return false;
+    const item = this.selectedItem;
+    if (!item || item.kind !== 'tool') return false;
+    return item.label.toUpperCase() === required;
+  }
+
+  // --------------------------------------------------------------- actions ---
+
   mineAction() {
-    const f = this.fortress;
     const target = this.target;
     if (!target) return false;
+    const f = this.fortress;
 
     if (target.kind === 'fortress') {
+      if (!f.blockTypeAt(target.cell)) return false;
       if (f.removeBlock(target.cell)) {
         this.resources += 1;
         this.harvested += 1;
         this.particles.debris(target.point, [0x8b9098, 0xa6acb4, 0x6b7076, 0xc99a3b]);
         this.sound.mine();
         this.viewmodel.swing();
+        this.updateHud(true);
         return true;
       }
       return false;
@@ -555,6 +676,7 @@ export class Game {
         this.particles.debris(target.point, BLOCK_PARTICLES[removed.type] || BLOCK_PARTICLES.stone);
         this.sound.mine();
         this.viewmodel.swing();
+        this.updateHud(true);
         return true;
       }
       return false;
@@ -568,20 +690,32 @@ export class Game {
         this.particles.debris(target.point, [0x1f5e2b, 0x2d7a3a, 0x4a3220, 0x3e8f46]);
         this.sound.sawCrack();
         this.viewmodel.swing();
+        this.updateHud(true);
         return true;
       }
       return false;
     }
 
     if (target.kind === 'terrain') {
-      if (this.terrain.mine(target.i, target.j)) {
+      const tile = this.terrainTopTile(target.i, target.j);
+      const dug = this.terrain.mine(target.i, target.j);
+      if (dug) {
         this.resources += 1;
         this.harvested += 1;
         const p = target.point.clone();
-        p.y += 0.3;
-        this.particles.debris(p, [0x62d926, 0x6b4423, 0x7c5229, 0x55c31f]);
+        p.y += 0.25;
+        this.particles.debris(p, TERRAIN_PARTICLES[tile] || TERRAIN_PARTICLES[0]);
         this.sound.mine();
         this.viewmodel.swing();
+        if (dug === 'crust') {
+          // The last layer is the crust: it opens into the flooded dark.
+          this.ui.toast('THE CRUST GIVES WAY — MIND YOUR STEP');
+          this.sound.sawCrack();
+          this.particles.smoke(p);
+          this.particles.smoke(new THREE.Vector3(p.x + 1, p.y, p.z));
+          this.particles.smoke(new THREE.Vector3(p.x - 1, p.y, p.z));
+        }
+        this.updateHud(true);
         return true;
       }
     }
@@ -612,18 +746,16 @@ export class Game {
       const cell = this.fortress.blockCellFromHit(target.point, target.normal, 'build');
       if (this.fortress.addBlock(cell, item.type)) {
         this.resources -= 1;
-        this.updateHud(true);
         this.particles.spark(target.point);
         this.sound.place();
         this.viewmodel.swing();
+        this.updateHud(true);
       } else {
         this.ui.toast('BLOCKED — TRY ANOTHER FACE');
       }
       return;
     }
 
-    // World placement via placeBlockAt: bounds check, player-AABB check,
-    // occupancy check and worldBlocks.add in one call.
     const placed = placeBlockAt(
       this.worldBlocks, target, item,
       this.player.minX, this.player.maxX,
@@ -632,11 +764,11 @@ export class Game {
     );
     if (placed) {
       this.resources -= 1;
-      this.updateHud(true);
       const [bx, by, bz] = placed.split(',').map(Number);
       this.particles.spark(new THREE.Vector3(bx + 0.5, by + 0.5, bz + 0.5));
       this.sound.place();
       this.viewmodel.swing();
+      this.updateHud(true);
     } else {
       this.ui.toast('NO ROOM FOR A BLOCK THERE');
     }
@@ -661,11 +793,10 @@ export class Game {
     });
   }
 
-  // --------------------------------------------------------------- player ---
+  // ---------------------------------------------------------------- player ---
+
   groundHeightAt(x, z, feetY = 0) {
-    const terrain = this.world.heightAt(x, z);
-    const built = this.worldBlocks.supportHeight(x, z, feetY);
-    return Math.max(terrain, built);
+    return Math.max(this.world.heightAt(x, z), this.worldBlocks.supportHeight(x, z, feetY));
   }
 
   snapPlayerBesideFortress() {
@@ -678,6 +809,7 @@ export class Game {
     this.playerVel.set(0, 0, 0);
     this.grounded = true;
     this.flying = false;
+    this.freePos.set(x, ground, z);
     const dx = f.position.x - x;
     const dy = (f.position.y + 6) - (ground + EYE_HEIGHT);
     const dz = f.position.z - z;
@@ -688,244 +820,299 @@ export class Game {
   toggleFly() {
     if (this.mode !== 'build' || this.state !== 'playing') return;
     this.flying = !this.flying;
-    this.playerVel.y = 0;
+    this.player.flying = this.flying;
+    this.player.vy = 0;
     this.ui.toast(this.flying
       ? 'CREATIVE FLY — SPACE UP · SHIFT DOWN · [V] LAND'
       : 'ON FOOT — SPACE JUMP · [V] FLY');
   }
 
-  // Cheap 2D horizontal collision: push the player out of the fortress hull
-  // footprint (rotated by heading) and out of nearby tree trunks.
+  /** Push the player out of the fortress footprint and nearby trunks. */
   deflectHorizontalCollisions() {
-    if (this.flying) return;
-    const px = this.freePos.x;
-    const pz = this.freePos.z;
+    const f = this.fortress;
+    const dx = this.player.x - f.position.x;
+    const dz = this.player.z - f.position.z;
+    const cos = Math.cos(-f.heading);
+    const sin = Math.sin(-f.heading);
+    // World delta into fortress-local axes.
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
 
-    // Fortress hull footprint: a rotated box centred on the fortress with
-    // half-extents ~8.75 (X) x 11.25 (Z) in local space, plus leg reach.
-    const fh = this.fortress;
-    const fPos = fh.position;
-    const cos = Math.cos(fh.heading);
-    const sin = Math.sin(fh.heading);
-    const hx = 8.75;
-    const hz = 11.25;
-    const dx = px - fPos.x;
-    const dz = pz - fPos.z;
-    const lx = dx * cos + dz * sin;
-    const lz = -dx * sin + dz * cos;
-    const overlapX = hx + 0.6 - Math.abs(lx);
-    const overlapZ = hz + 0.6 - Math.abs(lz);
-    if (overlapX > 0 && overlapZ > 0) {
-      // Push the player outward along the minimum-penetration axis.
-      let pushLocal;
-      if (overlapX < overlapZ) {
-        pushLocal = { x: Math.sign(lx) * overlapX, z: 0 };
-      } else {
-        pushLocal = { x: 0, z: Math.sign(lz) * overlapZ };
+    const halfX = 5.6;
+    const halfZ = 6.6;
+    const pad = 0.45;
+    if (Math.abs(lx) < halfX + pad && Math.abs(lz) < halfZ + pad) {
+      // Standing under the deck is allowed only if the player is lower than it.
+      const inside = Math.abs(lx) < halfX && Math.abs(lz) < halfZ;
+      if (inside) {
+        const pushX = halfX + pad - Math.abs(lx);
+        const pushZ = halfZ + pad - Math.abs(lz);
+        let nx = 0;
+        let nz = 0;
+        if (pushX < pushZ) nx = Math.sign(lx || 1) * pushX;
+        else nz = Math.sign(lz || 1) * pushZ;
+        // Back to world axes.
+        const wcos = Math.cos(f.heading);
+        const wsin = Math.sin(f.heading);
+        this.player.x += nx * wcos - nz * wsin;
+        this.player.z += nx * wsin + nz * wcos;
+        this.player.computeBounds();
       }
-      // Rotate the local push back to world space.
-      const wx = pushLocal.x * cos - pushLocal.z * sin;
-      const wz = pushLocal.x * sin + pushLocal.z * cos;
-      this.freePos.x += wx;
-      this.freePos.z += wz;
-      // Zero out the inward component of player velocity so the player cannot
-      // walk into or get stuck inside the fortress hull.
-      const inwardX = -Math.sign(wx) * this.player.vx;
-      const inwardZ = -Math.sign(wz) * this.player.vz;
-      if (wx !== 0 && this.player.vx * wx < 0) this.player.vx = 0;
-      if (wz !== 0 && this.player.vz * wz < 0) this.player.vz = 0;
     }
 
-    // Tree trunks: circle-vs-point for trees within ~1.2u.
-    if (this.props && this.props.trees) {
-      for (const tree of this.props.trees) {
-        if (!tree || !tree.alive) continue;
-        const dx = px - tree.x;
-        const dz = pz - tree.z;
-        const dist = Math.hypot(dx, dz);
-        const radius = (tree.type === 'pine' ? 0.525 : 0.75) * tree.scale + 0.6;
-        if (dist < radius) {
-          const push = radius - dist;
-          const ang = Math.atan2(dz, dx);
-          this.freePos.x += Math.cos(ang) * push;
-          this.freePos.z += Math.sin(ang) * push;
-        }
+    // Trees: nudge out of trunk radii so the player never wedges inside.
+    for (const tree of this.props.trees) {
+      if (!tree.alive) continue;
+      const tx = this.player.x - tree.x;
+      const tz = this.player.z - tree.z;
+      const radius = (tree.type === 'pine' ? 0.85 : 1.05) * tree.scale + 0.3;
+      const d = Math.hypot(tx, tz);
+      if (d > 0.0001 && d < radius) {
+        const push = (radius - d) / d;
+        this.player.x += tx * push;
+        this.player.z += tz * push;
+        this.player.computeBounds();
       }
     }
   }
 
   updatePlayer(dt) {
-    // Build a normalized keys object for the Player. The Player resolves X/Z/Y
-    // independently against terrain, world-blocks, trees and waystones.
-    const k = {
-      w: this.keys.has('KeyW'),
-      s: this.keys.has('KeyS'),
-      a: this.keys.has('KeyA'),
-      d: this.keys.has('KeyD'),
+    const keys = {
+      w: this.keys.has('KeyW') || this.keys.has('ArrowUp'),
+      a: this.keys.has('KeyA') || this.keys.has('ArrowLeft'),
+      s: this.keys.has('KeyS') || this.keys.has('ArrowDown'),
+      d: this.keys.has('KeyD') || this.keys.has('ArrowRight'),
       space: this.keys.has('Space'),
       shift: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
     };
 
-    // Ground sprint uses Shift (ShiftLeft/ShiftRight) instead of Ctrl to avoid
-    // the risk of Ctrl+W closing the browser tab. While flying, Shift descends.
-    const sprint = this.flying
-      ? false
-      : this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    const walkSpeed = this.flying ? (sprint ? 26 : 12) : (sprint ? 8.6 : 5.2);
-    const accel = this.flying ? 9 : (this.grounded ? 16 : 6);
-
-    // Feed input + physics to the Player. The Player handles flying ascend
-    // internally; the on-foot jump is driven by Game setting this.player.vy.
     this.player.flying = this.flying;
-    this.player.applyKeys(k, dt, walkSpeed, accel, this.freeYaw);
-    this.player.update(k, dt);
+    this.sprint = keys.shift && !this.flying;
 
-    // Sync the public state the rest of the game uses.
-    this.freePos.set(this.player.x, this.player.y, this.player.z);
-    this.playerVel.set(this.player.vx, this.player.vy, this.player.vz);
-    this.grounded = this.player.grounded;
-    this.flying = this.player.flying;
+    const speed = this.flying ? FLY_SPEED : this.sprint ? SPRINT_SPEED : WALK_SPEED;
+    const accel = this.flying ? 8 : this.sprint ? 16 : 14;
 
-    // Apply cheap horizontal deflection (fortress hull + trees) on top of the
-    // voxel resolution.
+    this.player.applyKeys(keys, dt, speed, accel, this.freeYaw);
+    this.player.update(keys, dt);
+
+    // Live physics guards.
+    if (this.player.vy < GRAVITY_LIMIT) this.player.vy = GRAVITY_LIMIT;
+
     this.deflectHorizontalCollisions();
 
-    this.freePos.x = THREE.MathUtils.clamp(this.freePos.x, -127, 127);
-    this.freePos.z = THREE.MathUtils.clamp(this.freePos.z, -127, 127);
-    this.freePos.y = Math.min(this.freePos.y, 140);
+    this.playerVel.set(this.player.vx, this.player.vy, this.player.vz);
+    this.freePos.set(this.player.x, this.player.y, this.player.z);
+    this.grounded = this.player.grounded;
 
-    // Sync the Player back so the next tick sees the clamped position.
-    this.player.x = this.freePos.x;
-    this.player.y = this.freePos.y;
-    this.player.z = this.freePos.z;
-    this.player.computeBounds();
+    // Falling out of the world is the only way to lose.
+    if (this.player.y < FALL_LIMIT) this.triggerFall();
   }
 
-  // --------------------------------------------------------------- camera ---
-  updateCamera(dt, snap = false) {
-    // Build view is a true first-person on-foot camera at eye height.
-    if (this.state !== 'title' && this.mode === 'build') {
-      this.camera.rotation.order = 'YXZ';
-      this.camera.position.set(this.freePos.x, this.freePos.y + EYE_HEIGHT, this.freePos.z);
-      this.camera.rotation.set(this.freePitch, this.freeYaw, 0);
-      this.camPos.copy(this.camera.position);
-      this.camSnap = false;
-      return;
-    }
+  // ---------------------------------------------------------------- camera ---
 
-    const f = this.fortress;
-    const doSnap = snap || this.camSnap;
-    const lerp = 1 - Math.exp(-dt * 5.5);
-
-    // Title fly-by orbit.
+  updateCamera(dt, instant = false) {
     if (this.state === 'title') {
-      this.titleOrbit += dt * 0.085;
-      const yaw = 0.26 + Math.sin(this.titleOrbit) * 0.16;
-      const pitch = 0.27 + Math.sin(this.titleOrbit * 0.7) * 0.03;
-      const dist = 40;
-      const target = new THREE.Vector3(f.position.x, f.position.y + 6.6, f.position.z);
-      const cp = Math.cos(pitch);
+      this.titleOrbit += dt * 0.06;
+      const f = this.fortress;
+      const dist = 46;
+      const height = 24;
+      const a = this.titleOrbit;
       const desired = new THREE.Vector3(
-        target.x + Math.sin(yaw) * cp * dist,
-        target.y + Math.sin(pitch) * dist,
-        target.z + Math.cos(yaw) * cp * dist,
+        f.position.x + Math.sin(a) * dist,
+        f.position.y + height,
+        f.position.z + Math.cos(a) * dist,
       );
-      const groundY = this.world.heightAt(desired.x, desired.z) + 3.2;
-      if (desired.y < groundY) desired.y = groundY;
-      const titleLerp = doSnap ? 1 : 1 - Math.exp(-dt * 2.2);
-      this.camPos.lerp(desired, titleLerp);
-      this.camTarget.lerp(target, titleLerp);
+      if (instant) this.camPos.copy(desired);
+      else this.camPos.lerp(desired, Math.min(1, dt * 2.2));
       this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.camTarget);
-      this.camSnap = false;
+      this.camera.lookAt(f.position.x, f.position.y + 9, f.position.z);
       return;
     }
 
-    // PILOT: chase position behind the helm, with an independent free-look
-    // pitch so the player can tilt up at the summit and the sky-beams.
-    const yawP = f.heading + this.lookYaw;
-    const pitchP = this.lookPitch - 0.12;
-    const posPitch = 0.22;
-    const camDist = 32;
-    const cp = Math.cos(posPitch);
-    const desired = new THREE.Vector3(
-      f.position.x + Math.sin(yawP) * cp * camDist,
-      f.position.y + 8.6 + Math.sin(posPitch) * camDist,
-      f.position.z + Math.cos(yawP) * cp * camDist,
-    );
-    const groundY = this.world.heightAt(desired.x, desired.z) + 1.5;
-    if (desired.y < groundY) desired.y = groundY;
-
-    if (doSnap) {
-      this.camPos.copy(desired);
-      this.camSnap = false;
-    } else {
-      this.camPos.lerp(desired, lerp);
+    if (this.mode === 'pilot') {
+      const f = this.fortress;
+      const yawP = f.heading + Math.PI + this.lookYaw;
+      const dist = 27;
+      const cp = Math.cos(this.lookPitch * 0.7);
+      const desired = new THREE.Vector3(
+        f.position.x + Math.sin(yawP) * cp * dist,
+        f.position.y + 11 + Math.sin(this.lookPitch) * 16,
+        f.position.z + Math.cos(yawP) * cp * dist,
+      );
+      const lerp = instant || this.camSnap ? 1 : Math.min(1, dt * 4.2);
+      if (lerp === 1) {
+        this.camPos.copy(desired);
+        this.camSnap = false;
+      } else {
+        this.camPos.lerp(desired, lerp);
+      }
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(f.position.x, f.position.y + 5, f.position.z);
+      return;
     }
-    this.camera.rotation.order = 'YXZ';
-    this.camera.position.copy(this.camPos);
-    this.camera.rotation.set(pitchP, yawP, 0);
+
+    // Build view: true first person.
+    const eye = new THREE.Vector3(
+      this.player.x,
+      this.player.y + EYE_HEIGHT,
+      this.player.z,
+    );
+    this.camera.position.copy(eye);
+    this.camera.rotation.set(this.freePitch, this.freeYaw, 0);
   }
 
-  // --------------------------------------------------------------- update ---
+  // ----------------------------------------------------------------- shots ---
+
+  /**
+   * Stage one of the four cinematic scenes for `?shot=`. Returns true when a
+   * known scene was staged. main.js flips window.__shotReady afterwards.
+   */
+  stageShot(name) {
+    if (name === 'start') {
+      this.state = 'title';
+      this.mode = 'build';
+      this.fortress.setAnchored(true);
+      this.fortress.setSaw(true);
+      this.titleOrbit = 0.55;
+      this.ui.hideLoading();
+      return true;
+    }
+
+    if (name === 'play') {
+      this.start(false);
+      this.mode = 'pilot';
+      this.fortress.setAnchored(false);
+      this.fortress.position.set(20, 0, -20);
+      this.fortress.heading = 0.3;
+      this.fortress.speed = 3.5;
+      this.fortress.odometer = 0.3;
+      this.fortress.snapToTerrain();
+      this.lookYaw = 0.35;
+      this.lookPitch = -0.22;
+      this.camSnap = true;
+      this.camera.rotation.set(this.lookPitch, this.fortress.heading, 0);
+      this.updateCamera(1, true);
+      this.updateHud(true);
+      return true;
+    }
+
+    if (name === 'build') {
+      this.start(false);
+      this.mode = 'build';
+      this.fortress.setAnchored(true);
+      this.fortress.position.set(6, 0, 40);
+      this.fortress.heading = 0;
+      this.fortress.snapToTerrain();
+      this.setHotbar(3);
+      // Populate a little work so the deck reads as built, not bare.
+      const cells = [
+        { x: 0, y: 0, z: 0, type: 'stone' },
+        { x: 1, y: 0, z: 0, type: 'stone' },
+        { x: 0, y: 1, z: 0, type: 'plank' },
+        { x: 0, y: 0, z: 1, type: 'plank' },
+        { x: -1, y: 0, z: 0, type: 'glass' },
+      ];
+      for (const c of cells) this.fortress.addBlock({ x: c.x, y: c.y, z: c.z }, c.type);
+      this.fortress.playerBuilt = 12;
+      this.snapPlayerBesideFortress();
+      this.freePitch = -0.12;
+      this.freeYaw = Math.PI;
+      this.camSnap = true;
+      this.updateCamera(1, true);
+      this.target = this.findTarget();
+      this.updateHighlight(this.target);
+      this.updateHud(true);
+      return true;
+    }
+
+    if (name === 'end') {
+      this.start(false);
+      this.mode = 'build';
+      this.fortress.setAnchored(true);
+      this.fortress.position.set(SUMMIT.x, 0, SUMMIT.z);
+      this.fortress.heading = 0;
+      this.fortress.snapToTerrain();
+      for (const w of this.waystones.list) w.collected = true;
+      this.waystones.collectedCount = this.waystones.total;
+      this.triggerVictory();
+      const y = this.world.heightAt(SUMMIT.x, SUMMIT.z);
+      this.camera.position.set(SUMMIT.x + 30, y + 26, SUMMIT.z + 34);
+      this.camera.lookAt(SUMMIT.x, y + 8, SUMMIT.z);
+      this.updateHud(true);
+      return true;
+    }
+
+    return false;
+  }
+
+  // ---------------------------------------------------------------- update ---
+
   update(dt, time) {
     const f = this.fortress;
-    this.terrain.update(dt);
 
     if (this.state === 'title') {
-      f.setSaw(true);
       f.update(dt, time, false);
       this.props.update(dt, time);
       this.waystones.update(dt, time);
       this.particles.update(dt);
+      this.terrain.update(dt);
       this.updateCamera(dt);
       this.viewmodel.group.visible = false;
       this.highlight.visible = false;
+      this.ghost.visible = false;
+      this.engine.setShadowFocus(f.position.x, f.position.z);
+      return;
+    }
+
+    if (this.state === 'victory' || this.state === 'fail') {
+      // Freeze the world but keep the fortress idling for the camera.
+      f.update(dt, time, false);
+      this.props.update(dt, time);
+      this.waystones.update(dt, time);
+      this.particles.update(dt);
+      this.terrain.update(dt);
+      this.updateCamera(dt);
       this.engine.setShadowFocus(f.position.x, f.position.z);
       return;
     }
 
     this.elapsed += dt;
-
-    // Decay throttle timers.
     if (this.wrongToolTimer > 0) this.wrongToolTimer -= dt;
     if (this.relicProximityTimer > 0) this.relicProximityTimer -= dt;
 
-    if (this.mode === 'build' && this.state === 'playing') {
+    // --- movement -------------------------------------------------------
+    if (this.mode === 'build') {
       this.updatePlayer(dt);
       f.drive(dt, 0, 0);
-    } else if (this.mode === 'pilot' && this.state === 'playing') {
+    } else {
       const turn = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
       const throttle = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
       f.drive(dt, throttle, turn);
-    } else {
-      f.drive(dt, 0, 0);
     }
 
     const fortressMoving = Math.abs(f.speed) > 0.2;
 
-    // Target + wireframe highlight, refreshed at a cheap fixed rate.
-    if (this.state === 'playing') {
+    // --- targeting ------------------------------------------------------
+    if (this.mode === 'build') {
       this.targetTimer -= dt;
       if (this.targetTimer <= 0) {
         this.targetTimer = 0.1;
         this.target = this.findTarget();
-        this.updateHighlight(this.target);
       }
+    } else {
+      this.target = null;
     }
+    this.updateHighlight(this.target);
 
-    // Holding the trigger mines; bursts place blocks.
-    if (this.state === 'playing') {
+    // --- mining / building ---------------------------------------------
+    if (this.mode === 'build') {
       this.mineCooldown -= dt;
       if (this.mineHeld && this.mineCooldown <= 0) {
         if (!this.target || !this.toolMatches(this.target)) {
           if (this.target && this.selectedItem.kind === 'tool') {
-            // Throttle the WRONG TOOL toast to at most once per second while
-            // holding LMB so it does not spam every frame.
             if (this.wrongToolTimer <= 0) {
               const required = this.toolRequiredFor(this.target);
-              const msg = required ? `WRONG TOOL — USE THE ${required}` : 'WRONG TOOL';
-              this.ui.toast(msg);
+              this.ui.toast(required ? `WRONG TOOL — USE THE ${required}` : 'WRONG TOOL');
               this.wrongToolTimer = 1;
             }
           } else if (this.selectedItem.kind === 'block') {
@@ -943,31 +1130,30 @@ export class Game {
       }
     }
 
-    f.setSaw(true);
-    this.sound.sawSet(this.mineHeld && this.state === 'playing');
+    // --- world tick -----------------------------------------------------
+    f.setSaw(this.mineHeld && this.mode === 'build');
+    this.sound.sawSet(this.mineHeld && this.mode === 'build');
     f.update(dt, time, fortressMoving);
     this.props.update(dt, time);
     this.waystones.update(dt, time);
     this.particles.update(dt);
+    this.terrain.update(dt);
 
-    // Relic pickups.
+    // --- relics ---------------------------------------------------------
     this.collectTimer -= dt;
-    if (this.collectTimer <= 0 && this.state === 'playing') {
+    if (this.collectTimer <= 0) {
       this.collectTimer = 0.25;
       const got = this.waystones.tryCollect(f.position.x, f.position.z);
       if (got) {
         this.sound.relic();
         this.particles.spark(new THREE.Vector3(got.x, got.y + 7, got.z));
-        this.ui.toast(`WAYSTONE RELIC CLAIMED — ${got.name.toUpperCase()} (${this.relics}/5)`);
+        this.ui.toast(`WAYSTONE RELIC CLAIMED — ${got.name.toUpperCase()} (${this.relics}/${this.waystones.total})`);
         this.updateHud(true);
       }
     }
 
-    // On-foot relic proximity hint: when standing within ~13u of an uncollected
-    // waystone in build mode, remind the player to bring the fortress.
-    // Throttle to once per entry (reset when leaving the radius) or at most
-    // once every 5 seconds.
-    if (this.mode === 'build' && this.state === 'playing') {
+    // On-foot hint: this relic needs the fortress brought to it.
+    if (this.mode === 'build') {
       let near = false;
       for (const w of this.waystones.list) {
         if (w.collected) continue;
@@ -986,16 +1172,17 @@ export class Game {
       }
     }
 
-    // Victory: five relics and the summit reached.
-    if (this.state === 'playing' && !this.sandbox && !this.victoryShown) {
+    // --- victory --------------------------------------------------------
+    if (!this.sandbox && !this.victoryShown) {
       const dist = Math.hypot(f.position.x - SUMMIT.x, f.position.z - SUMMIT.z);
-      if (this.relics >= 5 && dist < 26) this.triggerVictory();
+      if (this.relics >= this.waystones.total && dist < 26) this.triggerVictory();
     }
 
     this.updateCamera(dt);
     this.updateHud();
     this.engine.setShadowFocus(f.position.x, f.position.z);
 
+    // Held viewmodel: visible only in first person on foot.
     const walking = this.mode === 'build'
       && this.grounded
       && Math.hypot(this.playerVel.x, this.playerVel.z) > 1.2;

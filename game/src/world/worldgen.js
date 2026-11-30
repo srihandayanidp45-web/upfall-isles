@@ -1,347 +1,316 @@
-// ---------------------------------------------------------------------------
 // STRIDECRAFT world generation.
 //
-// A deliberately composed 256x256 voxel heightfield:
-//   * Emerald Valley meadow around the spawn (flat, walkable),
-//   * turquoise river to the west with pale sand banks,
-//   * a terraced grassy hill beyond it carrying the first Waystone,
-//   * Timber Pass to the north with generously spaced pines,
-//   * Sunstone Canyon orange mesas to the east with a carved ramp pass,
-//   * Azure Shallows to the north-west,
-//   * Sunspire Summit on the northern horizon.
+// A 256 x 256 heightfield valley split into five biomes, carved by two rivers
+// and flattened into wide pads where the five Waystone altars and the Sunspire
+// Summit stand. Everything is deterministic from one integer seed, so the same
+// valley is regenerated on every load and every `?seed=` variant.
 //
-// Everything is deterministic hash noise, so the valley is identical every run.
-// ---------------------------------------------------------------------------
+// Public contract (used by terrain, props, player physics and the game):
+//   World(seed)      .heightAt(x, z) -> continuous surface height
+//                    .heightExact(i, j) -> integer column height
+//                    .topTile(i, j) / .topTiles
+//                    .isWater(x, z)
+//                    .biomeAt(x, z) -> biome index
+//                    .index(i, j) -> flat array index
 
 export const WORLD_SIZE = 256;
 export const WORLD_HALF = WORLD_SIZE / 2;
 export const SEA_LEVEL = 5;
 
-export const BIOMES = ['Emerald Valley', 'Timber Pass', 'Sunstone Canyon', 'Azure Shallows', 'Sunspire Summit'];
-
-/** The fortress spawns here, facing -Z (north). */
-export const SPAWN = { x: 6, z: 40, height: 10 };
-
-/** Terraced hill west of the river that carries the valley Waystone. */
-export const HERO_HILL = { x: -58, z: 32, radius: 24, top: SPAWN.height + 10 };
-
-/** Snow-capped peak on the far northern horizon (-Z). */
-export const SUMMIT = { x: 6, z: -98, radius: 40 };
-
-/** Carved walking pass from the meadow up into Sunstone Canyon. */
-export const RAMP = { ax: 24, az: 30, bx: 88, bz: 14, width: 14, start: SPAWN.height, end: 24 };
-
-export const CANYON_WAYSTONE = { x: RAMP.bx, z: RAMP.bz };
-
-/** Five Waystone Relic sites, one per biome, composed with the landmarks. */
-export const WAYSTONE_SPOTS = [
-  { biome: 0, x: HERO_HILL.x, z: HERO_HILL.z },
-  { biome: 1, x: -14, z: -78 },
-  { biome: 2, x: CANYON_WAYSTONE.x, z: CANYON_WAYSTONE.z },
-  { biome: 3, x: -88, z: -58 },
-  { biome: 4, x: SUMMIT.x + 16, z: SUMMIT.z + 8 },
+export const BIOMES = [
+  'Emerald Valley',
+  'Timber Pass',
+  'Sunstone Canyon',
+  'Azure Shallows',
+  'Sunspire Summit',
 ];
 
-function hash2(x, y, seed) {
-  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(seed | 0, 1274126177);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967295;
+export const SPAWN = { x: 6, z: 40 };
+export const SUMMIT = { x: 6, z: -98, radius: 40 };
+export const HERO_HILL = { x: -58, z: 32, radius: 24 };
+
+// Where the five relic altars stand. Each entry keeps its own pad radius so the
+// bigger summit apron never eats the smaller altar shelves.
+export const WAYSTONE_SPOTS = [
+  { name: 'Verdant Stone', x: -44, z: 62, biome: 0, pad: 8 },
+  { name: 'Timber Stone', x: 74, z: 34, biome: 1, pad: 9 },
+  { name: 'Canyon Stone', x: 96, z: -44, biome: 2, pad: 8 },
+  { name: 'Tide Stone', x: -86, z: -22, biome: 3, pad: 9 },
+  { name: 'Summit Stone', x: 6, z: -66, biome: 4, pad: 12 },
+];
+
+export const CANYON_WAYSTONE = WAYSTONE_SPOTS[2];
+
+// ------------------------------------------------------------- noise tools ---
+
+/** Integer hash -> [0,1). Cheap and stable across platforms. */
+function hash2(ix, iz, seed) {
+  let h = ix * 374761393 + iz * 668265263 + seed * 1442695041;
+  h = (h ^ (h >>> 13)) >>> 0;
+  h = (h * 1274126177) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 function smooth(t) {
   return t * t * (3 - 2 * t);
 }
 
-function noise2(x, y, seed) {
+/** Bilinear value noise on the unit lattice. */
+function valueNoise(x, z, seed) {
   const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
+  const z0 = Math.floor(z);
   const fx = smooth(x - x0);
-  const fy = smooth(y - y0);
-  const a = hash2(x0, y0, seed);
-  const b = hash2(x0 + 1, y0, seed);
-  const c = hash2(x0, y0 + 1, seed);
-  const d = hash2(x0 + 1, y0 + 1, seed);
+  const fz = smooth(z - z0);
+  const a = hash2(x0, z0, seed);
+  const b = hash2(x0 + 1, z0, seed);
+  const c = hash2(x0, z0 + 1, seed);
+  const d = hash2(x0 + 1, z0 + 1, seed);
   const top = a + (b - a) * fx;
   const bottom = c + (d - c) * fx;
-  return top + (bottom - top) * fy;
+  return top + (bottom - top) * fz;
 }
 
-function fbm(x, y, seed, octaves = 4, lacunarity = 2, gain = 0.5) {
+/** Layered noise: broad landforms plus fine ridge detail. */
+function fbm(x, z, seed, octaves = 4) {
   let sum = 0;
   let amp = 1;
+  let freq = 1;
   let norm = 0;
-  let fx = x;
-  let fy = y;
-  for (let i = 0; i < octaves; i++) {
-    sum += noise2(fx, fy, seed + i * 131) * amp;
+  for (let o = 0; o < octaves; o++) {
+    sum += valueNoise(x * freq, z * freq, seed + o * 97) * amp;
     norm += amp;
-    amp *= gain;
-    fx *= lacunarity;
-    fy *= lacunarity;
+    amp *= 0.5;
+    freq *= 2.07;
   }
   return sum / norm;
 }
 
-function smoothstep(edge0, edge1, v) {
-  const t = Math.max(0, Math.min(1, (v - edge0) / (edge1 - edge0)));
-  return smooth(t);
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-function terrace(h, step) {
-  return Math.round(h / step) * step;
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
-function riverCenterX(z) {
-  return -30 + Math.sin(z * 0.021 + 0.4) * 9 + Math.sin(z * 0.0105 + 1.1) * 5;
-}
-
-function riverHalfWidth(z) {
-  return 6.4 + Math.sin(z * 0.045 + 0.6) * 1.9;
-}
-
-function rampSample(x, z) {
-  const vx = RAMP.bx - RAMP.ax;
-  const vz = RAMP.bz - RAMP.az;
-  const len2 = vx * vx + vz * vz;
-  const t = Math.max(0, Math.min(1, ((x - RAMP.ax) * vx + (z - RAMP.az) * vz) / len2));
-  const px = RAMP.ax + vx * t;
-  const pz = RAMP.az + vz * t;
-  return { t, dist: Math.hypot(x - px, z - pz) };
-}
+// ------------------------------------------------------------------ world ---
 
 export class World {
   constructor(seed = 1337) {
-    this.seed = seed;
+    this.seed = seed >>> 0;
     this.size = WORLD_SIZE;
-    this.heights = new Int16Array(WORLD_SIZE * WORLD_SIZE);
-    this.topTiles = new Uint8Array(WORLD_SIZE * WORLD_SIZE);
-    this.biome = new Uint8Array(WORLD_SIZE * WORLD_SIZE);
-    this.water = new Uint8Array(WORLD_SIZE * WORLD_SIZE);
-    this.riverMask = new Float32Array(WORLD_SIZE * WORLD_SIZE);
+    this.half = WORLD_HALF;
+    this.heights = new Float32Array(WORLD_SIZE * WORLD_SIZE);
+    this.tops = new Uint8Array(WORLD_SIZE * WORLD_SIZE);
+    this.biomes = new Uint8Array(WORLD_SIZE * WORLD_SIZE);
+
     this.generate();
   }
 
+  /** Flat index for integer cell coordinates, clamped to the map. */
   index(i, j) {
-    return j * WORLD_SIZE + i;
+    const x = clamp(i, 0, WORLD_SIZE - 1) | 0;
+    const z = clamp(j, 0, WORLD_SIZE - 1) | 0;
+    return z * WORLD_SIZE + x;
   }
 
-  columnAt(x, z) {
-    const i = Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(x + WORLD_HALF)));
-    const j = Math.max(0, Math.min(WORLD_SIZE - 1, Math.floor(z + WORLD_HALF)));
-    return { i, j };
+  inBounds(x, z) {
+    return x >= -WORLD_HALF && x < WORLD_HALF && z >= -WORLD_HALF && z < WORLD_HALF;
   }
 
+  // ------------------------------------------------------------- shaping ---
+
+  /** Raw landform height before rivers and pads are applied. */
+  shapeHeight(x, z) {
+    const s = this.seed;
+    // Two scales: a slow rolling base and a sharper ridge layer.
+    const base = fbm(x * 0.0125, z * 0.0125, s, 4);
+    const ridge = fbm(x * 0.045, z * 0.045, s + 501, 3);
+
+    let h = 7 + base * 16 + (ridge - 0.5) * 4;
+
+    // Emerald Valley: the spawn bowl, kept open and walkable.
+    const dSpawn = Math.hypot(x - SPAWN.x, z - SPAWN.z);
+    h -= (1 - smoothstep(0, 78, dSpawn)) * 4.5;
+
+    // Timber Pass: a ridge band across the north that funnels the player.
+    const passBand = smoothstep(20, -10, z) * smoothstep(60, 20, Math.abs(x));
+    h += passBand * 9;
+
+    // Sunstone Canyon: stepped mesas to the east.
+    const canyon = smoothstep(20, 70, x) * smoothstep(30, -60, z);
+    if (canyon > 0.05) {
+      const step = Math.round(h / 6) * 6;
+      h += (step - h) * canyon * 0.85 + canyon * 5;
+    }
+
+    // Azure Shallows: low islands and open water to the west.
+    const shallows = smoothstep(-20, -80, x) * smoothstep(40, -40, z);
+    if (shallows > 0.05) {
+      h -= shallows * 7;
+      const island = fbm(x * 0.05 + 11, z * 0.05 - 7, s + 733, 2);
+      h += shallows * island * 8;
+    }
+
+    // Hero hill near spawn: a small landmark the title camera can frame.
+    const dHero = Math.hypot(x - HERO_HILL.x, z - HERO_HILL.z);
+    h += (1 - smoothstep(0, HERO_HILL.radius, dHero)) * 9;
+
+    // Sunspire: a tall cone that dominates the far north.
+    const dSummit = Math.hypot(x - SUMMIT.x, z - SUMMIT.z);
+    const coneT = 1 - smoothstep(0, 62, dSummit);
+    h += coneT * coneT * 34;
+
+    return h;
+  }
+
+  /** Rivers: carve two sinuous channels and let them fall to the sea. */
+  carveRivers(x, z, h) {
+    const carve = (pathX, width, depth) => {
+      const d = Math.abs(x - pathX);
+      if (d > width) return h;
+      const fall = 1 - smoothstep(0, width, d);
+      return h - fall * depth;
+    };
+    // A north-south river bending around the spawn bowl...
+    const riverA = Math.sin((z + 20) * 0.045) * 26 - 12;
+    h = carve(riverA, 9, 7);
+    // ...and an east-west tributary feeding the shallows.
+    const riverB = Math.sin((x - 30) * 0.05) * 18 - 46;
+    const dTrib = Math.abs(z - riverB);
+    if (dTrib < 7) h -= (1 - smoothstep(0, 7, dTrib)) * 5.5;
+    return h;
+  }
+
+  /** Flatten a disc so an altar or the summit deck sits perfectly level. */
+  applyPad(x, z, h, cx, cz, radius, targetH, feather = 3) {
+    const d = Math.hypot(x - cx, z - cz);
+    if (d > radius + feather) return h;
+    const t = 1 - smoothstep(radius, radius + feather, d);
+    return h + (targetH - h) * t;
+  }
+
+  // ----------------------------------------------------------- generation ---
+
+  generate() {
+    const pads = [];
+
+    // Altar shelves: sample the raw land, then freeze that height under each
+    // pad so the altar geometry never floats or sinks.
+    for (const spot of WAYSTONE_SPOTS) {
+      let raw = this.carveRivers(spot.x, spot.z, this.shapeHeight(spot.x, spot.z));
+      raw = Math.max(raw, SEA_LEVEL + 2);
+      pads.push({ x: spot.x, z: spot.z, radius: spot.pad, height: Math.round(raw) });
+    }
+    // Summit deck is wide and high: the fortress parks on it.
+    const summitH = Math.max(28, Math.round(this.shapeHeight(SUMMIT.x, SUMMIT.z)));
+    pads.push({ x: SUMMIT.x, z: SUMMIT.z, radius: 18, height: summitH });
+
+    for (let j = 0; j < WORLD_SIZE; j++) {
+      const z = j - WORLD_HALF;
+      for (let i = 0; i < WORLD_SIZE; i++) {
+        const x = i - WORLD_HALF;
+
+        let h = this.shapeHeight(x, z);
+        h = this.carveRivers(x, z, h);
+
+        for (const pad of pads) {
+          h = this.applyPad(x, z, h, pad.x, pad.z, pad.radius, pad.height);
+        }
+
+        // Gentle terrace pass: quantise very shallow slopes so walking reads as
+        // deliberate steps rather than a constant ramp.
+        if (h > SEA_LEVEL + 1) h = Math.round(h * 2) / 2;
+
+        const idx = j * WORLD_SIZE + i;
+        this.heights[idx] = h;
+        this.biomes[idx] = this.biomeAt(x, z);
+        this.tops[idx] = this.pickTopTile(x, z, h, this.biomes[idx]);
+      }
+    }
+
+    this.summitHeight = summitH;
+    this.pads = pads;
+  }
+
+  // ---------------------------------------------------------------- biome ---
+
+  biomeAt(x, z) {
+    const dSummit = Math.hypot(x - SUMMIT.x, z - SUMMIT.z);
+    if (dSummit < SUMMIT.radius) return 4;
+    if (x < -34) return 3;
+    if (x > 34 && z < 30) return 2;
+    if (z < 20) return 1;
+    return 0;
+  }
+
+  pickTopTile(x, z, h, biome) {
+    if (h <= SEA_LEVEL + 0.5) return 1; // sand shoreline under water
+    if (biome === 4) return h > 30 ? 3 : 4; // snow crown, stone shoulders
+    if (biome === 3) return h < SEA_LEVEL + 3 ? 1 : 0; // sand bars, turf islands
+    if (biome === 2) return h > 24 ? 2 : 1; // sandstone mesas over pale sand
+    if (biome === 1) return h > 26 ? 3 : 0; // snowy ridge tops, turf below
+    const rough = fbm(x * 0.09, z * 0.09, this.seed + 991, 2);
+    if (rough > 0.72) return 5; // gravel patches in the valley
+    return 0;
+  }
+
+  // ------------------------------------------------------------- sampling ---
+
+  /** Column height in world space, bilinearly smoothed for player motion. */
   heightAt(x, z) {
-    const { i, j } = this.columnAt(x, z);
+    const fx = x + WORLD_HALF;
+    const fz = z + WORLD_HALF;
+    if (fx < 0 || fz < 0 || fx >= WORLD_SIZE - 1 || fz >= WORLD_SIZE - 1) {
+      // Outside the map: fall away into deep water instead of a hard wall.
+      return 0;
+    }
+    const i0 = Math.floor(fx);
+    const j0 = Math.floor(fz);
+    const tx = fx - i0;
+    const tz = fz - j0;
+    const h00 = this.heights[j0 * WORLD_SIZE + i0];
+    const h10 = this.heights[j0 * WORLD_SIZE + i0 + 1];
+    const h01 = this.heights[(j0 + 1) * WORLD_SIZE + i0];
+    const h11 = this.heights[(j0 + 1) * WORLD_SIZE + i0 + 1];
+    const top = h00 + (h10 - h00) * tx;
+    const bottom = h01 + (h11 - h01) * tx;
+    return top + (bottom - top) * tz;
+  }
+
+  /** Exact integer column height for meshing and block placement. */
+  heightExact(i, j) {
     return this.heights[this.index(i, j)];
   }
 
-  biomeAt(x, z) {
-    const { i, j } = this.columnAt(x, z);
-    return this.biome[this.index(i, j)];
+  topTile(i, j) {
+    return this.tops[this.index(i, j)];
   }
 
-  biomeNameAt(x, z) {
-    return BIOMES[this.biomeAt(x, z)];
+  get topTiles() {
+    return this.tops;
   }
 
+  biomeAtIndex(i, j) {
+    return this.biomes[this.index(i, j)];
+  }
+
+  /** Water fills every column at or below sea level, plus flattened riverbeds. */
   isWater(x, z) {
-    const { i, j } = this.columnAt(x, z);
-    return this.water[this.index(i, j)] === 1;
+    return this.heightAt(x, z) <= SEA_LEVEL;
   }
 
-  sampleColumn(i, j) {
-    const ci = Math.max(0, Math.min(WORLD_SIZE - 1, i));
-    const cj = Math.max(0, Math.min(WORLD_SIZE - 1, j));
-    return this.heights[this.index(ci, cj)];
+  /** Deepest water in the valley, used to size the water plane. */
+  get waterLevel() {
+    return SEA_LEVEL;
   }
 
-  setColumn(i, j, height, topTile) {
-    if (i < 0 || j < 0 || i >= WORLD_SIZE || j >= WORLD_SIZE) return;
-    const k = this.index(i, j);
-    this.heights[k] = Math.max(0, Math.min(64, height));
-    if (topTile !== undefined) this.topTiles[k] = topTile;
-  }
-
-  generate() {
-    const S = WORLD_SIZE;
-
-    for (let j = 0; j < S; j++) {
-      for (let i = 0; i < S; i++) {
-        const x = i - WORLD_HALF + 0.5;
-        const z = j - WORLD_HALF + 0.5;
-        const k = this.index(i, j);
-
-        // ---- biome blend weights -------------------------------------------
-        const canyonW = smoothstep(28, 60, x) * (1 - smoothstep(64, 100, -z));
-        const timberW = smoothstep(54, 82, -z) * (1 - smoothstep(72, 106, x));
-        const shallowsW = smoothstep(-46, -78, x) * smoothstep(14, 62, -z);
-        const valleyW = 1;
-
-        const valleyH = 6.6 + fbm(x * 0.022, z * 0.022, 11, 4) * 4.8 + fbm(x * 0.07, z * 0.07, 12, 2) * 1.2;
-        const timberH = 9.5 + fbm(x * 0.026, z * 0.026, 21, 4) * 12 + fbm(x * 0.08, z * 0.08, 22, 2) * 2.2;
-        const canyonH = 8 + (Math.floor(fbm(x * 0.032, z * 0.032, 31, 3) * 5) / 4) * 21 + fbm(x * 0.12, z * 0.12, 32, 2) * 1.6;
-        const shallowsH = 3.4 + fbm(x * 0.03, z * 0.03, 41, 3) * 2.4;
-
-        let h = (valleyH * valleyW + timberH * timberW + canyonH * canyonW + shallowsH * shallowsW)
-          / (valleyW + timberW + canyonW + shallowsW);
-
-        // ---- Sunspire Summit ----------------------------------------------
-        const sdx = x - SUMMIT.x;
-        const sdz = z - SUMMIT.z;
-        const sdist = Math.sqrt(sdx * sdx + sdz * sdz);
-        const sw = 1 - smoothstep(SUMMIT.radius * 0.3, SUMMIT.radius, sdist);
-        if (sw > 0) {
-          const t = Math.min(1, sdist / SUMMIT.radius);
-          const peak = 8 + Math.pow(1 - t, 1.55) * 41 + fbm(x * 0.05, z * 0.05, 51, 3) * 3.4;
-          h = h * (1 - sw) + peak * sw;
-        }
-
-        // ---- flat emerald meadow around the spawn --------------------------
-        const dm = Math.hypot(x - SPAWN.x, z - SPAWN.z);
-        const meadowW = 1 - smoothstep(20, 38, dm);
-        h = h * (1 - meadowW) + SPAWN.height * meadowW;
-
-        // ---- terraced grassy hill west of the river ------------------------
-        const dh = Math.hypot(x - HERO_HILL.x, z - HERO_HILL.z);
-        if (dh < HERO_HILL.radius + 16) {
-          const t = 1 - smoothstep(4, HERO_HILL.radius, dh);
-          h += (HERO_HILL.top - SPAWN.height) * t * t;
-        }
-
-        // ---- carved ramp pass up into Sunstone Canyon ----------------------
-        const ramp = rampSample(x, z);
-        if (ramp.dist < RAMP.width + 8) {
-          const w = 1 - smoothstep(RAMP.width * 0.55, RAMP.width + 8, ramp.dist);
-          const rampH = RAMP.start + (RAMP.end - RAMP.start) * smooth(ramp.t);
-          h = h * (1 - w) + terrace(rampH, 2) * w;
-        }
-
-        // ---- turquoise river with sandy banks ------------------------------
-        const rx = riverCenterX(z);
-        const rw = riverHalfWidth(z);
-        const rd = Math.abs(x - rx);
-        let riverMask = 0;
-        if (rd < rw + 14) {
-          riverMask = 1 - smoothstep(rw, rw + 14, rd);
-          const depth = (1 - Math.min(1, rd / rw)) * 2.6;
-          h -= smoothstep(rw + 14, rw, rd) * 1.7;
-          if (rd < rw) h = Math.min(h, SEA_LEVEL - 0.6 - depth);
-        }
-
-        // ---- terracing -----------------------------------------------------
-        let biome;
-        if (sw > 0.4) biome = 4;
-        else if (canyonW > 0.55) biome = 2;
-        else if (timberW > 0.5) biome = 1;
-        else if (shallowsW > 0.5) biome = 3;
-        else biome = 0;
-
-        if (biome === 0 || biome === 1 || biome === 3) h = terrace(h, 2);
-        else if (biome === 4) h = terrace(h, 1);
-
-        // Flat landing pads for landmarks (blended, never sheer).
-        // The meadow is perfectly level around the spawn and eases into the
-        // surrounding terraces, so no corner of the pad is uneven.
-        const spawnPad = 1 - smoothstep(18, 26, dm);
-        h = h * (1 - spawnPad) + SPAWN.height * spawnPad;
-        const hillPad = 1 - smoothstep(9, 16, dh);
-        h = h * (1 - hillPad) + HERO_HILL.top * hillPad;
-        const canyonPad = 1 - smoothstep(10, 18, Math.hypot(x - CANYON_WAYSTONE.x, z - CANYON_WAYSTONE.z));
-        h = h * (1 - canyonPad) + RAMP.end * canyonPad;
-
-        // Landing pad for the Timber Pass Waystone (-14, -78): an 8-wide
-        // flat clearing at height 14 that blends out to 12, so the fortress
-        // can land and claim the relic without clipping tree trunks or steep
-        // terrain.
-        {
-          const tpW = 1 - smoothstep(8, 12, Math.hypot(x + 14, z + 78));
-          h = h * (1 - tpW) + 14 * tpW;
-        }
-
-        // Landing pad for the Azure Shallows Waystone (-88, -58): flatten to
-        // height 6 with radius 8 blending to 12 so the fortress can reach the
-        // relic on dry ground.
-        {
-          const shW = 1 - smoothstep(8, 12, Math.hypot(x + 88, z + 58));
-          h = h * (1 - shW) + 6 * shW;
-        }
-
-        // Landing pad for the Sunspire Summit Waystone (22, -90): flatten to
-        // height 23 with radius 8 blending to 12 so the fortress can climb the
-        // summit slope and claim the final relic.
-        {
-          const spW = 1 - smoothstep(8, 12, Math.hypot(x - 22, z + 90));
-          h = h * (1 - spW) + 23 * spW;
-        }
-
-        // Landing pad for the Sunspire Summit monument at (6, -98): flatten
-        // the summit peak with radius 12 blending to 18 so the monument base
-        // sits solidly on the mountain.
-        {
-          const smW = 1 - smoothstep(12, 18, Math.hypot(x - SUMMIT.x, z - SUMMIT.z));
-          h = h * (1 - smW) + 23 * smW;
-        }
-
-        const height = Math.max(1, Math.min(64, Math.round(h)));
-
-        // ---- surface material ---------------------------------------------
-        let top;
-        if (biome === 4) top = height > 33 ? 3 : height > 21 ? 4 : 0;
-        else if (biome === 2) top = height <= SEA_LEVEL + 1 ? 1 : 2;
-        else if (biome === 3) top = height <= SEA_LEVEL + 1 ? 1 : 0;
-        else top = height > 26 ? 4 : 0;
-
-        // Pale sand rings every shoreline and river bank.
-        const nearWater = height <= SEA_LEVEL + 1 || (rd < rw + 5 && height <= SPAWN.height - 1);
-        if (nearWater && biome !== 4) top = 1;
-
-        this.heights[k] = height;
-        this.topTiles[k] = top;
-        this.biome[k] = biome;
-        this.water[k] = height < SEA_LEVEL ? 1 : 0;
-        this.riverMask[k] = riverMask;
-      }
-    }
-
-    this.carveTravelCorridors();
-    this.refreshWater();
-  }
-
-  /**
-   * Guarantee the northern travel corridor never presents a wall taller than
-   * two blocks, so the walker can stride to Timber Pass without snagging.
-   */
-  carveTravelCorridors() {
-    const routes = [
-      { x0: -2, x1: 24, zFrom: 40, zTo: -92 },
-      { x0: -2, x1: 40, zFrom: 44, zTo: 24 },
-    ];
-    for (const route of routes) {
-      const step = route.zTo < route.zFrom ? -1 : 1;
-      for (let z = route.zFrom; z !== route.zTo + step; z += step) {
-        for (let x = route.x0; x <= route.x1; x++) {
-          // Never disturb the flat spawn meadow.
-          if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 15) continue;
-          const i = x + WORLD_HALF;
-          const j = z + WORLD_HALF;
-          if (i <= 0 || j <= 0 || i >= WORLD_SIZE - 1 || j >= WORLD_SIZE - 1) continue;
-          const k = this.index(i, j);
-          // The neighbour already processed is the one we walked from.
-          const prev = this.heights[this.index(i, j - step)];
-          this.heights[k] = Math.max(prev - 2, Math.min(prev + 2, this.heights[k]));
-        }
-      }
-    }
-  }
-
-  refreshWater() {
-    for (let j = 0; j < WORLD_SIZE; j++) {
-      for (let i = 0; i < WORLD_SIZE; i++) {
-        const k = this.index(i, j);
-        this.water[k] = this.heights[k] < SEA_LEVEL ? 1 : 0;
-      }
-    }
+  /** True when a cell is flat enough to plant a prop without it floating. */
+  isFlat(i, j, tolerance = 1) {
+    const h = this.heightExact(i, j);
+    const east = Math.abs(this.heightExact(i + 1, j) - h);
+    const south = Math.abs(this.heightExact(i, j + 1) - h);
+    return east <= tolerance && south <= tolerance;
   }
 }

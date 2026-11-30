@@ -120,7 +120,42 @@
       <div class="victory-actions">
         <button id="btn-keep" class="btn btn-cyan" type="button">KEEP BUILDING</button>
         <button id="btn-again" class="btn btn-gold" type="button">PLAY AGAIN</button>
+        <button id="btn-restart" class="btn btn-ghost" type="button">RESTART</button>
       </div>
+    </div>
+  </section>
+
+  <!-- ----------------------------------------------------------- FAIL -- -->
+  <section id="fail" class="hidden" aria-modal="true" role="dialog">
+    <div class="fail-card">
+      <i class="bracket tl"></i>
+      <i class="bracket tr"></i>
+      <i class="bracket bl"></i>
+      <i class="bracket br"></i>
+
+      <h2 class="fail-title">YOU FELL</h2>
+      <p class="fail-sub">The world has no floor this far down. The citadel walks on without you.</p>
+
+      <div class="fail-stats">
+        <div class="fail-stat">
+          <span class="fail-label">WAYSTONE RELICS</span>
+          <span class="fail-val gold" id="f-relics">0 / 5</span>
+        </div>
+        <div class="fail-stat">
+          <span class="fail-label">BLOCKS BUILT</span>
+          <span class="fail-val cyan" id="f-blocks">0</span>
+        </div>
+        <div class="fail-stat">
+          <span class="fail-label">TIME ALIVE</span>
+          <span class="fail-val" id="f-time">0:00</span>
+        </div>
+      </div>
+
+      <div class="fail-actions">
+        <button id="btn-restart-fail" class="btn btn-cyan" type="button">RESTART</button>
+      </div>
+
+      <div class="fail-hint">PRESS <span class="key">[R]</span> TO RESTART</div>
     </div>
   </section>
 

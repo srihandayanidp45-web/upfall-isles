@@ -1,3 +1,7 @@
+![Bounty](https://make.fun/badge/make-minecraft-01.svg)
+![Rank](https://make.fun/badge/make-minecraft-01/srihandayanidp45-web/upfall-isles/rank.svg)
+![Reward](https://make.fun/badge/make-minecraft-01/srihandayanidp45-web/upfall-isles/reward.svg)
+
 # STRIDECRAFT
 
 A 100% offline 3D voxel walking-fortress adventure. No CDN, no external assets — procedural textures, vendored three.js, and Web Audio SFX only. Built for make.fun's Make Minecraft (with a twist!) bounty.

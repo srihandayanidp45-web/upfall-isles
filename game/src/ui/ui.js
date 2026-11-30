@@ -1,143 +1,133 @@
-// DOM overlay controller: title screen, HUD, toasts and the victory card.
+// STRIDECRAFT UI layer.
+//
+// All DOM lives in index.html; this module is the only thing allowed to poke
+// at it. It keeps three concerns apart:
+//   * chrome   — title, HUD cards, hotbar, crosshair, control strip
+//   * toasts   — a tiny queue so a burst of messages never floods the screen
+//   * screens  — victory and the fall-from-the-world restart card
+//
+// Nothing here touches the renderer or the world: the game calls in with facts
+// and the UI decides how they look.
 
-const fmt = (n) => Number(n).toLocaleString('en-US');
+const TOAST_HOLD = 2400; // ms a toast stays fully readable
+const TOAST_GAP = 220; // ms minimum between two toast reveals
+const TOAST_QUEUE_MAX = 4;
 
-const BLOCK_PALETTE = {
-  stone: { top: '#B4BAC2', left: '#8E949C', right: '#6D737B', edge: '#51565D' },
-  plank: { top: '#C08B4E', left: '#A9743C', right: '#7E5227', edge: '#5A3918' },
-  glass: { top: '#E4FAFF', left: '#A9E7F7', right: '#79C8DE', edge: '#4E9DB4' },
-  lantern: { top: '#FFE7A4', left: '#F7B84B', right: '#B8862A', edge: '#5C3E12' },
-  grass: { top: '#7BEA4A', left: '#6B4423', right: '#4E3119', edge: '#3A2412' },
-  steel: { top: '#A7B2BA', left: '#7C878F', right: '#5A636B', edge: '#3E464D' },
+const SLOT_NUMBERS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+const SWATCH = {
+  pickaxe: 'linear-gradient(140deg,#cfd6dd,#7d858e)',
+  axe: 'linear-gradient(140deg,#d8a866,#8a5f2c)',
+  shovel: 'linear-gradient(140deg,#c9d2da,#6f7881)',
+  stone: 'linear-gradient(140deg,#c3c9d1,#8b9098)',
+  plank: 'linear-gradient(140deg,#c99a5e,#8a5f2c)',
+  glass: 'linear-gradient(140deg,#e4fbff,#9fd8e8)',
+  lantern: 'linear-gradient(140deg,#ffeab0,#f0b64a)',
+  grass: 'linear-gradient(140deg,#84e94f,#4fa524)',
+  steel: 'linear-gradient(140deg,#c4ccd3,#7c878f)',
 };
 
-/** Crisp 32x32 pixel-style hotbar icons, drawn procedurally at runtime. */
-function makeIcon(id) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 32;
-  canvas.height = 32;
-  const g = canvas.getContext('2d');
-  g.imageSmoothingEnabled = false;
-
-  const palette = BLOCK_PALETTE[id];
-  if (palette) {
-    // Isometric voxel cube.
-    g.fillStyle = palette.top;
-    g.beginPath(); g.moveTo(16, 3); g.lineTo(29, 10); g.lineTo(16, 17); g.lineTo(3, 10); g.closePath(); g.fill();
-    g.fillStyle = palette.left;
-    g.beginPath(); g.moveTo(3, 10); g.lineTo(16, 17); g.lineTo(16, 30); g.lineTo(3, 23); g.closePath(); g.fill();
-    g.fillStyle = palette.right;
-    g.beginPath(); g.moveTo(29, 10); g.lineTo(16, 17); g.lineTo(16, 30); g.lineTo(29, 23); g.closePath(); g.fill();
-    g.strokeStyle = palette.edge;
-    g.lineWidth = 1;
-    g.beginPath(); g.moveTo(16, 3); g.lineTo(29, 10); g.lineTo(29, 23); g.lineTo(16, 30); g.lineTo(3, 23); g.lineTo(3, 10); g.closePath(); g.stroke();
-    g.beginPath(); g.moveTo(3, 10); g.lineTo(16, 17); g.lineTo(29, 10); g.moveTo(16, 17); g.lineTo(16, 30); g.stroke();
-    // Small pixel accents.
-    g.fillStyle = 'rgba(255,255,255,0.28)';
-    g.fillRect(12, 8, 4, 2);
-    g.fillRect(6, 14, 3, 6);
-    if (id === 'glass') {
-      g.fillStyle = '#FFFFFF';
-      g.fillRect(19, 13, 5, 1);
-      g.fillRect(12, 20, 2, 5);
-    }
-    if (id === 'lantern') {
-      g.fillStyle = '#FFF6D2';
-      g.fillRect(14, 12, 4, 2);
-    }
-    return canvas.toDataURL();
-  }
-
-  // Hand tools: stepped wooden handle, metal head.
-  const handle = (x0, y0) => {
-    for (let i = 0; i < 8; i++) {
-      const x = x0 + i * 2;
-      const y = y0 - i * 2;
-      g.fillStyle = '#5A3918'; g.fillRect(x - 1, y - 1, 5, 5);
-      g.fillStyle = '#8A5A2A'; g.fillRect(x, y, 3, 3);
-    }
-  };
-
-  if (id === 'pickaxe') {
-    handle(9, 28);
-    g.fillStyle = '#5A636B'; g.fillRect(4, 7, 24, 5);
-    g.fillStyle = '#A7B2BA'; g.fillRect(5, 8, 22, 3);
-    g.fillStyle = '#5A636B'; g.fillRect(3, 11, 4, 5); g.fillRect(25, 11, 4, 5);
-    g.fillStyle = '#DDE5EB'; g.fillRect(6, 8, 18, 1);
-  } else if (id === 'axe') {
-    handle(9, 28);
-    g.fillStyle = '#5A636B';
-    g.beginPath(); g.moveTo(17, 6); g.lineTo(28, 9); g.lineTo(26, 19); g.lineTo(16, 16); g.closePath(); g.fill();
-    g.fillStyle = '#A7B2BA';
-    g.beginPath(); g.moveTo(18, 7); g.lineTo(27, 10); g.lineTo(25, 17); g.lineTo(17, 15); g.closePath(); g.fill();
-    g.fillStyle = '#E8EEF3'; g.fillRect(24, 9, 2, 7);
-  } else {
-    handle(9, 28);
-    g.fillStyle = '#5A636B';
-    g.beginPath(); g.moveTo(14, 5); g.lineTo(26, 8); g.lineTo(23, 16); g.lineTo(13, 13); g.closePath(); g.fill();
-    g.fillStyle = '#A7B2BA';
-    g.beginPath(); g.moveTo(15, 6); g.lineTo(25, 9); g.lineTo(22, 15); g.lineTo(14, 12); g.closePath(); g.fill();
-    g.fillStyle = '#6F7A82'; g.fillRect(17, 9, 5, 3);
-  }
-  return canvas.toDataURL();
+function fmt(n) {
+  return Math.round(n).toLocaleString('en-US');
 }
 
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
 
 export class UI {
-  constructor({ onStart, onSandbox, onKeepBuilding, onPlayAgain }) {
-    this.title = document.getElementById('title');
-    this.hud = document.getElementById('hud');
-    this.victory = document.getElementById('victory');
-    this.toastEl = document.getElementById('toast');
-    this.crosshair = document.getElementById('crosshair');
-    this.loading = document.getElementById('loading');
-    this.hotbar = document.getElementById('hotbar');
-    this.hotbarSlots = document.getElementById('hotbar-slots');
+  constructor(handlers = {}) {
+    this.handlers = handlers;
+    this.$ = (id) => document.getElementById(id);
+
+    this.title = this.$('title');
+    this.hud = this.$('hud');
+    this.hotbar = this.$('hotbar');
+    this.slots = this.$('hotbar-slots');
+    this.toastEl = this.$('toast');
+    this.crosshair = this.$('crosshair');
+    this.controls = this.$('hud-controls');
+    this.strip = this.$('controls-strip');
+    this.loading = this.$('loading');
+    this.victory = this.$('victory');
+    this.fail = this.$('fail');
+
+    this.toastQueue = [];
+    this.toastBusy = false;
+    this.lastToastAt = 0;
     this.slotEls = [];
+    this.controlsVisible = false;
 
-    this.el = {
-      relics: document.getElementById('hud-relics'),
-      resources: document.getElementById('hud-resources'),
-      blocks: document.getElementById('hud-blocks'),
-      blocktype: document.getElementById('hud-blocktype'),
-      biome: document.getElementById('hud-biome'),
-      modeName: document.getElementById('hud-mode-name'),
-      hint: document.getElementById('hud-hint'),
-      lock: document.getElementById('hud-lock'),
-      vRelicCount: document.getElementById('v-relic-count'),
-      vRelics: document.getElementById('v-relics'),
-      vArch: document.getElementById('v-arch'),
-      vRes: document.getElementById('v-res'),
-      vTime: document.getElementById('v-time'),
-      vTotal: document.getElementById('v-total'),
-      vRank: document.getElementById('v-rank'),
+    this.bindHandlers();
+  }
+
+  bindHandlers() {
+    const on = (id, fn) => {
+      const el = this.$(id);
+      if (el && fn) el.addEventListener('click', fn);
     };
+    on('btn-start', () => this.handlers.onStart?.());
+    on('btn-sandbox', () => this.handlers.onSandbox?.());
+    on('btn-keep', () => this.handlers.onKeep?.());
+    on('btn-again', () => this.handlers.onAgain?.());
+    on('btn-restart', () => this.handlers.onRestart?.());
+    on('btn-restart-fail', () => this.handlers.onRestart?.());
+  }
 
-    this.toastTimer = null;
+  // --------------------------------------------------------------- loading ---
 
-    document.getElementById('btn-start').addEventListener('click', () => onStart());
-    document.getElementById('btn-sandbox').addEventListener('click', () => onSandbox());
-    document.getElementById('btn-keep').addEventListener('click', () => onKeepBuilding());
-    document.getElementById('btn-again').addEventListener('click', () => onPlayAgain());
+  hideLoading() {
+    if (!this.loading) return;
+    this.loading.classList.add('gone');
+    window.setTimeout(() => this.loading.classList.add('hidden'), 420);
+  }
+
+  loadingError(message) {
+    if (!this.loading) return;
+    const text = this.loading.querySelector('.loading-text');
+    if (text) text.textContent = message;
+  }
+
+  // ----------------------------------------------------------------- chrome ---
+
+  /** Swap the title screen for the in-run chrome. */
+  showGame(sandbox = false) {
+    this.title?.classList.add('hidden');
+    this.hud?.classList.remove('hidden');
+    this.hotbar?.classList.remove('hidden');
+    this.victory?.classList.add('hidden');
+    this.fail?.classList.add('hidden');
+    this.strip?.classList.remove('hidden');
+    if (document.body) document.body.dataset.mode = sandbox ? 'sandbox' : 'expedition';
   }
 
   buildHotbar(items) {
-    if (!this.hotbarSlots) return;
-    this.hotbarSlots.innerHTML = '';
-    this.slotEls = items.map((item, i) => {
+    if (!this.slots) return;
+    this.slots.innerHTML = '';
+    this.slotEls = [];
+    items.forEach((item, i) => {
       const slot = document.createElement('div');
       slot.className = 'hotbar-slot';
-      slot.title = item.label;
+      slot.dataset.kind = item.kind;
+      slot.style.setProperty('--slot-swatch', SWATCH[item.id] || 'linear-gradient(#999,#666)');
+
       const num = document.createElement('span');
-      num.className = 'hotbar-num';
-      num.textContent = String(i + 1);
-      const img = document.createElement('img');
-      img.src = makeIcon(item.id);
-      img.alt = item.label;
-      img.draggable = false;
-      slot.append(num, img);
-      this.hotbarSlots.appendChild(slot);
-      return slot;
+      num.className = 'slot-num';
+      num.textContent = SLOT_NUMBERS[i] || String(i + 1);
+
+      const chip = document.createElement('span');
+      chip.className = 'slot-swatch';
+      chip.setAttribute('aria-hidden', 'true');
+
+      const label = document.createElement('span');
+      label.className = 'slot-label';
+      label.textContent = item.label;
+
+      slot.append(num, chip, label);
+      this.slots.appendChild(slot);
+      this.slotEls.push(slot);
     });
   }
 
@@ -145,91 +135,133 @@ export class UI {
     this.slotEls.forEach((el, i) => el.classList.toggle('active', i === index));
   }
 
-  hideLoading() {
-    if (!this.loading) return;
-    this.loading.classList.add('gone');
-    setTimeout(() => this.loading.classList.add('hidden'), 700);
-  }
-
-  showGame(sandbox) {
-    this.title.classList.add('hidden');
-    this.hud.classList.remove('hidden');
-    this.hotbar.classList.remove('hidden');
-    // Hide the crosshair until pointer lock is actually acquired via
-    // pointerlockchange. The Game's onLockChange handler will show it when
-    // the lock is granted.
-    if (this.crosshair) this.crosshair.classList.add('hidden');
-    this.setCrosshair(false);
-    this.controlsStrip = document.getElementById('controls-strip');
-    this.hudControls = document.getElementById('hud-controls');
-    if (this.controlsStrip) this.controlsStrip.classList.add('hidden');
-    if (this.hudControls) this.hudControls.classList.add('hidden');
-    this.showControls = false;
-    this.toast(sandbox ? 'SANDBOX MODE' : 'EXPEDITION START');
-  }
-
-  hideGame() {
-    this.title.classList.remove('hidden');
-    this.hud.classList.add('hidden');
-    this.hotbar.classList.add('hidden');
-    this.crosshair.classList.add('hidden');
-    this.setCrosshair(false);
-    if (this.controlsStrip) this.controlsStrip.classList.remove('hidden');
-    if (this.hudControls) this.hudControls.classList.add('hidden');
-    this.showControls = false;
+  setCrosshair(visible) {
+    this.crosshair?.classList.toggle('hidden', !visible);
+    // The capture hint only makes sense before the pointer is locked.
+    const lock = this.$('hud-lock');
+    if (lock) lock.classList.toggle('hidden', visible);
   }
 
   toggleControls() {
-    this.showControls = !this.showControls;
-    if (this.hudControls) {
-      this.hudControls.classList.toggle('hidden', !this.showControls);
-    }
-    return this.showControls;
+    this.controlsVisible = !this.controlsVisible;
+    this.controls?.classList.toggle('hidden', !this.controlsVisible);
+    return this.controlsVisible;
   }
 
-  setCrosshair(visible) {
-    if (!this.crosshair) return;
-    this.crosshair.classList.toggle('hidden', !visible);
-  }
+  // -------------------------------------------------------------------- HUD ---
 
   setHud(data) {
-    const modeName = data.sandbox ? 'SANDBOX' : data.mode === 'pilot' ? 'PILOT' : 'ON FOOT';
-    this.el.relics.textContent = `${data.relics} / ${data.relicsTotal}`;
-    this.el.resources.textContent = fmt(data.resources);
-    this.el.blocks.textContent = fmt(data.blocks);
-    this.el.blocktype.textContent = `${String(data.selected).toUpperCase()} [1-9]`;
-    this.el.biome.textContent = data.biome;
-    this.el.modeName.textContent = modeName;
-    const state = data.anchored ? 'ANCHORED' : 'STRIDING';
-    this.el.hint.textContent = '[H] CONTROLS';
-    if (this.el.lock) {
-      const locked = document.pointerLockElement === document.querySelector('#stage canvas');
-      this.el.lock.textContent = locked ? 'MOUSE CAPTURED · ESC TO RELEASE' : 'CLICK THE WORLD TO CAPTURE THE MOUSE';
+    const set = (id, value) => {
+      const el = this.$(id);
+      if (el && el.textContent !== String(value)) el.textContent = String(value);
+    };
+
+    set('hud-mode-name', data.mode === 'pilot'
+      ? (data.anchored ? 'PILOT · ANCHORED' : 'PILOT · STRIDING')
+      : 'BUILD VIEW');
+    set('hud-relics', `${data.relics} / ${data.relicsTotal}`);
+    set('hud-resources', fmt(data.resources));
+    set('hud-blocks', fmt(data.blocks));
+    set('hud-blocktype', String(data.selected || '').toUpperCase());
+    set('hud-biome', data.biome || 'Emerald Valley');
+
+    const hint = this.$('hud-hint');
+    if (hint) {
+      hint.textContent = data.mode === 'pilot'
+        ? '[W/S] DRIVE · [A/D] TURN · [R] ANCHOR · [F] ON FOOT · [H] CONTROLS'
+        : '[1-9] SLOTS · [F] HELM · [V] FLY · [H] CONTROLS';
     }
   }
 
+  // ----------------------------------------------------------------- toasts ---
+
+  /** Queue a message. Identical back-to-back duplicates are dropped. */
+  toast(message) {
+    if (!message || !this.toastEl) return;
+    const last = this.toastQueue[this.toastQueue.length - 1];
+    if (last === message) return;
+    if (this.toastEl.textContent === message && !this.toastEl.classList.contains('hidden')) return;
+    if (this.toastQueue.length >= TOAST_QUEUE_MAX) this.toastQueue.shift();
+    this.toastQueue.push(message);
+    this.pumpToasts();
+  }
+
+  pumpToasts() {
+    if (this.toastBusy) return;
+    const next = this.toastQueue.shift();
+    if (!next) return;
+
+    const now = performance.now();
+    const wait = Math.max(0, this.lastToastAt + TOAST_GAP - now);
+    this.toastBusy = true;
+
+    window.setTimeout(() => {
+      this.toastEl.textContent = next;
+      this.toastEl.classList.remove('hidden');
+      this.toastEl.classList.add('show');
+      this.lastToastAt = performance.now();
+
+      window.setTimeout(() => {
+        this.toastEl.classList.remove('show');
+        window.setTimeout(() => {
+          this.toastEl.classList.add('hidden');
+          this.toastBusy = false;
+          this.pumpToasts();
+        }, 200);
+      }, TOAST_HOLD);
+    }, wait);
+  }
+
+  // --------------------------------------------------------------- victory ---
+
   showVictory(scores) {
-    this.el.vRelicCount.textContent = `(${scores.relics}/5)`;
-    this.el.vRelics.textContent = `+${fmt(scores.relicsScore)}`;
-    this.el.vArch.textContent = `+${fmt(scores.architecture)}`;
-    this.el.vRes.textContent = `+${fmt(scores.resources)}`;
-    this.el.vTime.textContent = `+${fmt(scores.timeBonus)}`;
-    this.el.vTotal.textContent = fmt(scores.total);
-    this.el.vRank.textContent = scores.rank;
-    this.victory.classList.remove('hidden');
-    this.setCrosshair(false);
+    const set = (id, value) => {
+      const el = this.$(id);
+      if (el) el.textContent = value;
+    };
+    set('v-relic-count', `(${scores.relics}/5)`);
+    set('v-relics', `+${fmt(scores.relicsScore)}`);
+    set('v-arch', `+${fmt(scores.architecture)}`);
+    set('v-res', `+${fmt(scores.resources)}`);
+    set('v-time', `+${fmt(scores.timeBonus)}`);
+    set('v-total', fmt(scores.total));
+    set('v-rank', scores.rank);
+
+    this.hud?.classList.add('hidden');
+    this.hotbar?.classList.add('hidden');
+    this.crosshair?.classList.add('hidden');
+    this.victory?.classList.remove('hidden');
+    this.victory?.classList.add('show');
   }
 
   hideVictory() {
-    this.victory.classList.add('hidden');
-    this.setCrosshair(true);
+    this.victory?.classList.add('hidden');
+    this.victory?.classList.remove('show');
+    this.hud?.classList.remove('hidden');
+    this.hotbar?.classList.remove('hidden');
   }
 
-  toast(message) {
-    if (!this.toastEl) return;
-    this.toastEl.textContent = message;
-    this.toastEl.classList.remove('hidden');
-    clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this.toastEl.classList.add('hidden'), 2400);
+  // ------------------------------------------------------------------ fail ---
+
+  showFall(stats) {
+    const set = (id, value) => {
+      const el = this.$(id);
+      if (el) el.textContent = value;
+    };
+    set('f-relics', `${stats.relics} / ${stats.relicsTotal}`);
+    set('f-blocks', fmt(stats.blocks));
+    set('f-time', clock(stats.elapsed));
+
+    this.hud?.classList.add('hidden');
+    this.hotbar?.classList.add('hidden');
+    this.controls?.classList.add('hidden');
+    this.crosshair?.classList.add('hidden');
+    this.fail?.classList.remove('hidden');
+    this.fail?.classList.add('show');
+  }
+
+  hideFall() {
+    this.fail?.classList.add('hidden');
+    this.fail?.classList.remove('show');
   }
 }

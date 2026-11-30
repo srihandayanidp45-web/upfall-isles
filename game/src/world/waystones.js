@@ -1,200 +1,207 @@
+// STRIDECRAFT Waystone altars.
+//
+// Five relic shrines mark the biomes. Each is a stepped stone plinth with a
+// brass ring, a floating relic above it and a tall light beam that can be seen
+// from the other side of the valley. Walking the fortress onto the altar claims
+// the relic.
+//
+// Public contract:
+//   new Waystones(world, atlas, scene, material)
+//   .list             -> [{ name, x, y, z, collected, group, beam, relic }]
+//   .total            -> 5
+//   .collectedCount
+//   .tryCollect(x, z) -> { name, x, y, z } | null
+//   .update(dt, time)
+
 import * as THREE from '../../vendor/three.module.min.js';
 import { MeshBuilder } from './mesh-builder.js';
-import { BIOMES, WAYSTONE_SPOTS } from './worldgen.js';
+import { WAYSTONE_SPOTS } from './worldgen.js';
 
-// Five Waystone Relic shrines: stepped stone altars, four corner pillars, a
-// floating rotating golden crystal and a warm golden-white sky-beam.
-
-const SPOTS = WAYSTONE_SPOTS;
-const CORE_HEIGHT = 8.2;
-
-function buildAltar(atlas) {
-  const b = new MeshBuilder(atlas);
-
-  // Stepped plinth.
-  b.addBox(0, 0.6, 0, 10.4, 1.2, 10.4, 'stone_brick', { color: 0xe9f0f7, seg: false });
-  b.addBox(0, 1.7, 0, 8.8, 1.0, 8.8, 'stone_brick', { seg: false });
-  b.addBox(0, 2.6, 0, 7.0, 0.8, 7.0, 'brass_trim', { seg: false });
-  b.addBox(0, 3.4, 0, 5.6, 0.9, 5.6, 'goldstone', { seg: false });
-
-  // Rune studs around the plinth.
-  for (const [x, z] of [[-3.4, 0], [3.4, 0], [0, -3.4], [0, 3.4]]) {
-    b.addBox(x, 2.0, z, 0.9, 0.4, 0.9, 'goldstone', { seg: false });
-  }
-
-  // Central altar block.
-  b.addBox(0, 4.35, 0, 3.4, 1.5, 3.4, 'stone_brick', { seg: false });
-  b.addBox(0, 5.25, 0, 2.6, 0.8, 2.6, 'goldstone', { seg: false });
-  b.addBox(0, 5.95, 0, 1.7, 0.7, 1.7, 'brass_trim', { seg: false });
-  b.addBox(0, 6.5, 0, 0.9, 0.4, 0.9, 'goldstone', { seg: false });
-
-  // Four corner pillars with brass capitals.
-  for (const [px, pz] of [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]]) {
-    b.addBox(px, 4.05, pz, 1.7, 0.5, 1.7, 'brass_trim', { seg: false });
-    b.addBox(px, 7.4, pz, 1.15, 6.4, 1.15, 'stone_brick', { seg: false });
-    b.addBox(px, 8.4, pz, 1.4, 0.5, 1.4, 'goldstone', { seg: false });
-    b.addBox(px, 10.85, pz, 1.8, 0.6, 1.8, 'brass_trim', { seg: false });
-    b.addBox(px, 11.3, pz, 1.0, 0.45, 1.0, 'goldstone', { seg: false });
-  }
-
-  // Ornamental arcs between the pillars.
-  for (const [ax, az, sx, sz] of [[0, -3, 4.4, 0.4], [0, 3, 4.4, 0.4], [-3, 0, 0.4, 4.4], [3, 0, 0.4, 4.4]]) {
-    b.addBox(ax, 10.5, az, sx, 0.45, sz, 'stone_brick', { seg: false });
-  }
-
-  return b.build();
-}
+const CLAIM_RADIUS = 11;
+const BEAM_HEIGHT = 64;
 
 export class Waystones {
   constructor(world, atlas, scene, material) {
     this.world = world;
+    this.atlas = atlas;
     this.scene = scene;
     this.material = material;
+    this.list = [];
+    this.collectedCount = 0;
+    this.time = 0;
+
     this.group = new THREE.Group();
     this.group.name = 'waystones';
     scene.add(this.group);
-    this.altarGeo = buildAltar(atlas);
-    this.list = [];
 
-    this.beamMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffe6a8,
-      transparent: true,
-      opacity: 0.3,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      fog: false,
-    });
-    this.coreMaterial = new THREE.MeshBasicMaterial({ color: 0xffc94a });
-    this.coreInnerMaterial = new THREE.MeshBasicMaterial({ color: 0xfff0b8 });
-    this.coreGlowMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffdf8a,
-      transparent: true,
-      opacity: 0.32,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.build();
-  }
+    this.altarGeo = this.buildAltarGeometry();
+    this.relicGeo = this.buildRelicGeometry();
+    this.beamGeo = new THREE.CylinderGeometry(1.15, 2.2, BEAM_HEIGHT, 12, 1, true);
 
-  build() {
-    const beamGeo = new THREE.CylinderGeometry(1.5, 2.9, 240, 12, 1, true);
-    const glowGeo = new THREE.CylinderGeometry(3.2, 5.0, 12, 12, 1, true);
-    const ringGeo = new THREE.TorusGeometry(1.9, 0.08, 6, 26);
-
-    SPOTS.forEach((spot, index) => {
-      let h = this.world.heightAt(spot.x, spot.z);
-      let { x, z } = spot;
-      if (h <= 5) {
-        for (let r = 2; r < 24; r += 2) {
-          const nx = spot.x + r;
-          if (this.world.heightAt(nx, spot.z) > 6) { x = nx; break; }
-        }
-        h = this.world.heightAt(x, z);
-      }
-      const entry = {
-        index,
-        biome: spot.biome,
-        name: BIOMES[spot.biome],
-        x,
-        z,
-        y: h,
-        collected: false,
-      };
-
-      const altar = new THREE.Mesh(this.altarGeo, this.material);
-      altar.position.set(x, h, z);
-      altar.castShadow = true;
-      altar.receiveShadow = true;
-      this.group.add(altar);
-
-      const core = new THREE.Mesh(new THREE.OctahedronGeometry(1.1, 0), this.coreMaterial);
-      core.position.set(x, h + CORE_HEIGHT, z);
-      this.group.add(core);
-
-      const inner = new THREE.Mesh(new THREE.OctahedronGeometry(0.5, 0), this.coreInnerMaterial);
-      inner.position.copy(core.position);
-      this.group.add(inner);
-
-      const halo = new THREE.Mesh(new THREE.OctahedronGeometry(1.9, 0), this.coreGlowMaterial);
-      halo.position.copy(core.position);
-      this.group.add(halo);
-
-      const ring = new THREE.Mesh(ringGeo, this.coreGlowMaterial);
-      ring.position.copy(core.position);
-      ring.rotation.x = Math.PI / 2;
-      this.group.add(ring);
-
-      const beam = new THREE.Mesh(beamGeo, this.beamMaterial.clone());
-      beam.position.set(x, h + CORE_HEIGHT + 120, z);
-      beam.renderOrder = 3;
-      this.group.add(beam);
-
-      const foot = new THREE.Mesh(glowGeo, this.coreGlowMaterial.clone());
-      foot.position.set(x, h + 6.4, z);
-      this.group.add(foot);
-
-      const light = new THREE.PointLight(0xffb84a, 3.4, 48, 2);
-      light.position.set(x, h + CORE_HEIGHT + 0.4, z);
-      this.group.add(light);
-
-      entry.core = core;
-      entry.inner = inner;
-      entry.halo = halo;
-      entry.ring = ring;
-      entry.beam = beam;
-      entry.foot = foot;
-      entry.light = light;
-      this.list.push(entry);
-    });
-  }
-
-  get collectedCount() {
-    return this.list.filter((w) => w.collected).length;
+    for (const spot of WAYSTONE_SPOTS) this.spawn(spot);
   }
 
   get total() {
     return this.list.length;
   }
 
+  // ------------------------------------------------------------- geometry ---
+
+  /** Stepped plinth with a brass band and four corner posts. */
+  buildAltarGeometry() {
+    const b = new MeshBuilder(this.atlas);
+    b.addBox(0, 0.6, 0, 10.4, 1.2, 10.4, 'stone_brick', { seg: false, color: 0xe9f0f7 });
+    b.addBox(0, 1.7, 0, 8.8, 1.0, 8.8, 'stone_brick', { seg: false });
+    b.addBox(0, 2.55, 0, 7.0, 0.7, 7.0, 'brass_trim', { seg: false });
+    b.addBox(0, 3.2, 0, 5.2, 0.6, 5.2, 'stone_brick', { seg: false });
+    b.addBox(0, 4.1, 0, 3.0, 1.2, 3.0, 'stone_brick', { seg: false, color: 0xf2f7fc });
+    b.addBox(0, 5.05, 0, 3.6, 0.5, 3.6, 'brass_trim', { seg: false });
+
+    // Four pillars, each capped in brass, framing the relic.
+    for (const [px, pz] of [[3.6, 3.6], [-3.6, 3.6], [3.6, -3.6], [-3.6, -3.6]]) {
+      b.addBox(px, 4.6, pz, 0.9, 6.4, 0.9, 'stone_brick', { seg: false });
+      b.addBox(px, 8.05, pz, 1.5, 0.5, 1.5, 'brass_trim', { seg: false });
+    }
+    // Low arch connecting the pillars.
+    b.addBox(0, 8.3, 3.6, 7.4, 0.7, 1.1, 'stone_brick', { seg: false });
+    b.addBox(0, 8.3, -3.6, 7.4, 0.7, 1.1, 'stone_brick', { seg: false });
+    return b.build();
+  }
+
+  /** The relic itself: a faceted brass-cored crystal. */
+  buildRelicGeometry() {
+    const b = new MeshBuilder(this.atlas);
+    b.addBox(0, 0, 0, 1.9, 2.4, 1.9, 'glass', { seg: false, color: 0xfff2c0 });
+    b.addBox(0, 1.5, 0, 1.1, 1.4, 1.1, 'glass', { seg: false, color: 0xffffff });
+    b.addBox(0, -1.6, 0, 0.9, 1.2, 0.9, 'brass_trim', { seg: false });
+    return b.build();
+  }
+
+  // ----------------------------------------------------------------- spawn ---
+
+  spawn(spot) {
+    const y = this.world.heightAt(spot.x, spot.z);
+
+    const group = new THREE.Group();
+    group.position.set(spot.x, y, spot.z);
+    this.group.add(group);
+
+    const altar = new THREE.Mesh(this.altarGeo, this.material);
+    altar.castShadow = true;
+    altar.receiveShadow = true;
+    group.add(altar);
+
+    // Floating relic.
+    const relicMat = new THREE.MeshLambertMaterial({
+      map: this.atlas.texture,
+      vertexColors: true,
+      emissive: 0x6b4f12,
+      transparent: true,
+      opacity: 0.96,
+    });
+    const relic = new THREE.Mesh(this.relicGeo, relicMat);
+    relic.position.set(0, 6.6, 0);
+    relic.castShadow = false;
+    group.add(relic);
+
+    // Glow shell around the relic.
+    const glow = new THREE.Mesh(
+      new THREE.SphereGeometry(2.4, 14, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffd977, transparent: true, opacity: 0.16, depthWrite: false }),
+    );
+    glow.position.copy(relic.position);
+    group.add(glow);
+
+    // The tall beam: two nested open cylinders, additive, no depth write.
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffcf5c,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const beam = new THREE.Mesh(this.beamGeo, beamMat);
+    beam.position.set(0, BEAM_HEIGHT / 2 + 4, 0);
+    group.add(beam);
+
+    const beamCoreMat = beamMat.clone();
+    beamCoreMat.opacity = 0.4;
+    beamCoreMat.color.setHex(0xfff3c4);
+    const coreGeo = new THREE.CylinderGeometry(0.35, 0.7, BEAM_HEIGHT, 8, 1, true);
+    const beamCore = new THREE.Mesh(coreGeo, beamCoreMat);
+    beamCore.position.copy(beam.position);
+    group.add(beamCore);
+
+    const record = {
+      name: spot.name,
+      x: spot.x,
+      y,
+      z: spot.z,
+      biome: spot.biome,
+      pad: spot.pad,
+      collected: false,
+      group,
+      altar,
+      relic,
+      glow,
+      beam,
+      beamCore,
+      phase: Math.random() * Math.PI * 2,
+    };
+    this.list.push(record);
+  }
+
+  // -------------------------------------------------------------- claiming ---
+
+  /** Claim the nearest uncollected relic within the fortress footprint. */
   tryCollect(x, z) {
     for (const w of this.list) {
       if (w.collected) continue;
-      if (Math.hypot(x - w.x, z - w.z) < 13) {
-        w.collected = true;
-        w.core.material = new THREE.MeshBasicMaterial({ color: 0x9bfcff });
-        w.halo.material = new THREE.MeshBasicMaterial({
-          color: 0x9bfcff,
-          transparent: true,
-          opacity: 0.4,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        w.beam.material.color.setHex(0xfff4cc);
-        w.beam.material.opacity = 0.4;
-        w.light.color.setHex(0xffe4a0);
-        return w;
-      }
+      if (Math.hypot(x - w.x, z - w.z) > CLAIM_RADIUS) continue;
+      w.collected = true;
+      this.collectedCount++;
+      w.beam.visible = false;
+      w.beamCore.visible = false;
+      w.glow.material.opacity = 0.05;
+      w.relic.material.emissive.setHex(0x203040);
+      w.relic.material.color?.setHex(0x9fb4c4);
+      return { name: w.name, x: w.x, y: w.y, z: w.z };
     }
     return null;
   }
 
-  update(dt, time) {
+  /** Index of the closest relic to a point, collected or not. */
+  nearest(x, z) {
+    let best = null;
+    let bestD = Infinity;
     for (const w of this.list) {
-      w.core.rotation.y += dt * 1.1;
-      w.inner.rotation.y -= dt * 1.6;
-      w.inner.rotation.x += dt * 0.7;
-      w.halo.rotation.y -= dt * 0.6;
-      w.ring.rotation.z += dt * 0.9;
-      const bob = Math.sin(time * 2 + w.index) * 0.22;
-      w.core.position.y = w.y + CORE_HEIGHT + bob;
-      w.inner.position.y = w.core.position.y;
-      w.halo.position.y = w.core.position.y;
-      w.ring.position.y = w.core.position.y;
-      const pulse = 0.24 + Math.sin(time * 1.7 + w.index * 1.3) * 0.07;
-      w.beam.material.opacity = w.collected ? pulse * 0.9 + 0.12 : pulse;
-      w.light.intensity = 2.8 + Math.sin(time * 2.4 + w.index) * 0.6;
-      w.foot.material.opacity = 0.2 + Math.sin(time * 2 + w.index) * 0.06;
+      const d = Math.hypot(x - w.x, z - w.z);
+      if (d < bestD) {
+        bestD = d;
+        best = w;
+      }
+    }
+    return best ? { waystone: best, distance: bestD } : null;
+  }
+
+  // ---------------------------------------------------------------- update ---
+
+  update(dt) {
+    this.time += dt;
+    for (const w of this.list) {
+      const t = this.time + w.phase;
+      if (!w.collected) {
+        w.relic.position.y = 6.6 + Math.sin(t * 1.4) * 0.35;
+        w.relic.rotation.y = t * 0.9;
+        w.glow.position.y = w.relic.position.y;
+        w.glow.scale.setScalar(1 + Math.sin(t * 2.1) * 0.08);
+        w.beam.material.opacity = 0.16 + Math.sin(t * 1.7) * 0.05;
+        w.beam.rotation.y = t * 0.25;
+        w.beamCore.rotation.y = -t * 0.4;
+      } else {
+        w.relic.rotation.y = t * 0.25;
+      }
     }
   }
 }

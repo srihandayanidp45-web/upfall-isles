@@ -5,7 +5,6 @@
 // face and never ends up inside a Waystone stone or another placed block.
 
 import { terrainSolidAt, blockSolidAt, waystoneSolidAt, treeSolidAt } from '../world/solid-collision.js';
-import { applyCollision } from './collision.js';
 import { SEA_LEVEL } from '../world/worldgen.js';
 
 

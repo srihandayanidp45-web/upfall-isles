@@ -158,7 +158,8 @@ export function createEngine(container, atlas) {
   let cloudTime = 0;
   function update(dt) {
     cloudTime += dt;
-    const wrap = ((cloudTime * 0.85) % 340) - 170;
+    // Calm drift: ~0.15 units/sec, roughly a fifth of the old speed.
+    const wrap = ((cloudTime * 0.15) % 340) - 170;
     for (const m of cloudGroup.children) {
       m.position.x = ((m.position.x - wrap) % 340 + 340) % 340 - 170;
     }
